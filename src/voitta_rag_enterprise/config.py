@@ -135,6 +135,10 @@ class Settings(BaseSettings):
     # Largest directory (sum of file sizes, bytes) the zip download will
     # stream; bigger ones answer 413. 0 disables the cap.
     archive_max_bytes: int = 2 * 1024 * 1024 * 1024
+    # Largest file the MCP upload_file tool accepts (the bytes travel inside
+    # the MCP message, base64 for binaries). Bigger files: REST upload.
+    # 0 disables the cap.
+    mcp_upload_max_bytes: int = 10 * 1024 * 1024
 
     # Indexing
     nearby_radius: int = 2

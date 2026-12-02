@@ -243,6 +243,7 @@ export const api = {
     logout: () => req("POST", "/api/auth/logout"),
     listKeys: () => req("GET", "/api/auth/keys"),
     createKey: (name) => req("POST", "/api/auth/keys", { name }),
+    setKeyFileAccess: (id, body) => req("PATCH", `/api/auth/keys/${id}/file-access`, body),
     deleteKey: (id) => req("DELETE", `/api/auth/keys/${id}`),
     // Company keys — 403 for non-admins; the settings modal hides the section.
     listCompanyKeys: () => req("GET", "/api/auth/company-keys"),

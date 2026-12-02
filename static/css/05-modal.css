@@ -365,3 +365,18 @@
 
 /* Inline error under a modal form (rename item, move / copy). */
 .hint.error-text { color: #dc3545; white-space: pre-wrap; }
+
+/* Per-key MCP file access (modals/key-file-access.js). */
+.kfa-switch { display: flex; gap: 8px; align-items: center; font-weight: 600; }
+.kfa-folders { max-height: 240px; overflow: auto; border: 1px solid var(--border, #ddd);
+               border-radius: 6px; padding: 6px 8px; margin: 4px 0 8px; }
+.kfa-folders label { display: flex; gap: 8px; align-items: center; padding: 3px 0; font-weight: normal;
+                     text-transform: none; letter-spacing: normal; font-size: 13px; }
+.kfa-folders.disabled { opacity: .5; pointer-events: none; }
+.kfa-pill { border: 1px solid var(--border, #ccc); border-radius: 10px; padding: 1px 8px;
+            background: none; cursor: pointer; font-size: 12px; white-space: nowrap; }
+.kfa-pill.on { border-color: var(--color-accent); color: var(--color-accent); }
+.kfa-pill:disabled { cursor: not-allowed; opacity: .6; }
+/* Opened from the Settings modal (same z-index, later in the DOM), so it
+   must stack above it. */
+#kfa-backdrop { z-index: 110; }

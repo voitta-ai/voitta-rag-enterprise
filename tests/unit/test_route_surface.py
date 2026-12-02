@@ -24,6 +24,7 @@ EXPECTED_ROUTES = [
     "DELETE /api/assistant/credentials/{scope}/{kind}",
     "DELETE /api/auth/company-keys/{key_id}",
     "DELETE /api/auth/keys/{key_id}",
+    "PATCH /api/auth/keys/{key_id}/file-access",
     "DELETE /api/folders/{folder_id}",
     "DELETE /api/folders/{folder_id}/dirs",
     "DELETE /api/folders/{folder_id}/files/{file_id}",

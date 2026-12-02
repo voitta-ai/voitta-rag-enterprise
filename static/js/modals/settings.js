@@ -16,6 +16,7 @@
 import { api } from "../api.js";
 import { keysState, me } from "../store.js";
 import { refreshAssistantSettings } from "./assistant-settings.js";
+import { fileAccessCell } from "./key-file-access.js";
 import { refreshMe } from "./login.js";
 
 const $ = (sel) => document.querySelector(sel);
@@ -115,8 +116,10 @@ function renderKeys(keys) {
             <td style="padding:6px 8px;font-family:monospace;">${escapeHtml(k.prefix)}…</td>
             <td style="padding:6px 8px;">${fmtTime(k.created_at)}</td>
             <td style="padding:6px 8px;">${fmtTime(k.last_used_at)}</td>
+            <td style="padding:6px 8px;" class="kfa-cell"></td>
             <td style="padding:6px 8px;text-align:right;"></td>
         `;
+        tr.querySelector(".kfa-cell").append(fileAccessCell(k));
         const del = document.createElement("button");
         del.className = "btn btn-secondary btn-sm";
         del.textContent = "Delete";

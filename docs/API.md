@@ -154,6 +154,53 @@ Hidden names (`.x`) and names matching the ignore patterns (e.g. `*.zip`)
 are rejected (400) — they would not be indexed. Zip downloads are capped
 by `VOITTA_ARCHIVE_MAX_BYTES` (413) and limited to two at a time (429).
 
+## MCP
+
+The MCP server is at `/mcp` (streamable HTTP) and takes the same keys:
+`Authorization: Bearer vk_…`, or `cvk_…` with `X-Voitta-User-Email`.
+
+### Index status (every key)
+
+| Tool | What it answers |
+|---|---|
+| `get_index_status(folder_id?)` | Per folder: file counts by state, `indexing_active`, sync status. With `folder_id`: also counts by extension, totals, index health, recent sync runs (owner only). |
+| `get_file_status(file_ids \| folder_id+paths)` | Per file: `state`, `error`, `done`, and `job: {kind, state, queued_ahead}` while queued or running. ≤200 files. |
+| `list_index_problems(folder_id, dir?, include_unsupported, limit)` | Files that didn't index, with the reason. |
+| `list_recent_jobs(folder_id?, limit)` | Running and recent jobs. |
+| `wait_for_indexing(file_ids, timeout_s=20)` | Returns `{done, files}` once all are final, or at the timeout (max 45 s — call again). |
+
+### File management (opt-in per personal key)
+
+Off by default. While off, the tools below are **not listed** for the key
+and a call answers `Unknown tool` — the same as a tool that doesn't exist.
+Turn it on in Settings → API keys → *File access (MCP)*, or:
+
+```bash
+# Session cookie only — an API key cannot change its own settings.
+curl -X PATCH -b cookies.txt -H 'Content-Type: application/json' \
+     -d '{"enabled": true, "folder_ids": [42, 43]}' \
+     $BASE/auth/keys/7/file-access
+# GET /auth/keys shows mcp_file_access and mcp_folders[{id, display_name, eligible}]
+```
+
+Only regular folders the key's account can write qualify (owned, or shared
+to you as admin; not synced or linked). Every call re-checks that, so
+revoked sharing applies at once; any refused folder answers `Unknown
+folder`, like a nonexistent id. Company keys never get these tools.
+Refused while an admin is viewing as another user (403).
+
+| Tool | Notes |
+|---|---|
+| `list_writable_folders()` | The folders this key may modify. |
+| `upload_file(folder_id, path, content, encoding="text"\|"base64", on_conflict="fail")` | ≤ `VOITTA_MCP_UPLOAD_MAX_BYTES` (10 MB). Returns `file_id` — then `wait_for_indexing`. |
+| `create_directory(folder_id, path)` | |
+| `move_items(...)` / `copy_items(...)` | Same arguments and results as the REST routes above. Both folders must be enabled (copy: the source may be any readable folder). |
+| `delete_items(folder_id, paths)` | Permanent. |
+
+No top-level folder management (create, rename, delete, share) over MCP.
+Note: REST already lets any key do file management; this switch controls
+what an MCP client sees and can do.
+
 ## Search
 
 ```bash

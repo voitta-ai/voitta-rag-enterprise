@@ -745,6 +745,30 @@
         </div>
     </div>
 
+    <!-- Modal: per-key MCP file access (modals/key-file-access.js) -->
+    <div id="kfa-backdrop" class="modal-backdrop" hidden>
+        <div class="modal">
+            <div class="modal-header">
+                <h3 id="kfa-title">File access</h3>
+                <button id="kfa-close" class="btn-text">×</button>
+            </div>
+            <div class="modal-body">
+                <label class="kfa-switch"><input type="checkbox" id="kfa-enabled"> Allow file management over MCP</label>
+                <p class="hint">This key can upload, move, copy and delete files in the folders below. Deletes can't be undone. When off, these tools aren't even listed for the key.</p>
+                <label>Folders this key may modify</label>
+                <div id="kfa-folders" class="kfa-folders"></div>
+                <p class="hint" id="kfa-none" hidden>You have no folders that files can be written to.</p>
+                <p class="hint">Synced, linked and read-only folders can't be chosen.</p>
+                <p class="hint error-text" id="kfa-stale" hidden></p>
+                <p class="hint error-text" id="kfa-error" hidden></p>
+                <div class="actions actions-right">
+                    <button id="kfa-cancel" class="btn btn-secondary">Cancel</button>
+                    <button id="kfa-save" class="btn btn-primary">Save</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
     <!-- Modal: pick one option (modals/choose.js) -->
     <div id="choose-backdrop" class="modal-backdrop" hidden>
         <div class="modal">
@@ -1706,6 +1730,7 @@
                             <th style="padding:6px 8px;">Prefix</th>
                             <th style="padding:6px 8px;">Created</th>
                             <th style="padding:6px 8px;">Last used</th>
+                            <th style="padding:6px 8px;" title="Lets this key upload, move, copy and delete files over MCP. Off: those tools aren't even listed.">File access (MCP)</th>
                             <th style="padding:6px 8px;"></th>
                         </tr>
                     </thead>

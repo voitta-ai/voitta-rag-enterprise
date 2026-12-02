@@ -85,6 +85,7 @@ COOKIE_ONLY = {
     "GET /api/auth/company-keys",
     "POST /api/auth/company-keys",
     "DELETE /api/auth/keys/{key_id}",
+    "PATCH /api/auth/keys/{key_id}/file-access",
     "GET /api/auth/keys",
     "POST /api/auth/keys",
     "POST /api/auth/account/{account_id}",

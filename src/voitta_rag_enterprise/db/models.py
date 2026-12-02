@@ -389,6 +389,21 @@ class ApiKey(Base):
     key_hash: Mapped[str]
     created_at: Mapped[int] = mapped_column(default=_now_s)
     last_used_at: Mapped[int | None] = mapped_column(default=None)
+    # MCP file tools for this key; off = the tools aren't even listed.
+    mcp_file_access: Mapped[bool] = mapped_column(default=False)
+
+
+class ApiKeyFolder(Base):
+    """A folder an API key may modify through the MCP file tools."""
+
+    __tablename__ = "api_key_folders"
+
+    key_id: Mapped[int] = mapped_column(
+        ForeignKey("api_keys.id", ondelete="CASCADE"), primary_key=True
+    )
+    folder_id: Mapped[int] = mapped_column(
+        ForeignKey("folders.id", ondelete="CASCADE"), primary_key=True
+    )
 
 
 class SyncCredential(Base):

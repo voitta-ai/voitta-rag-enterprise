@@ -58,6 +58,10 @@ logger = logging.getLogger(__name__)
 _current_user: ContextVar[tuple[str, int] | None] = ContextVar(
     "voitta_mcp_user", default=None
 )
+# Id of the personal API key (vk_…) that authenticated this request, for
+# per-key settings — the file tools. None for company keys (cvk_…), for
+# requests without a key, and for direct in-process calls.
+_current_key_id: ContextVar[int | None] = ContextVar("voitta_mcp_key", default=None)
 
 _INSTRUCTIONS = """
 You are connected to Voitta RAG Enterprise — a filesystem-driven RAG index with
@@ -90,6 +94,9 @@ image search (text → image, in the same embedding model's space).
    inline them into context. Use `request_asset(file_id, "original")` →
    `fetch_to_python_storage(url=...)` → `run_compute(code=...)` so the bytes
    stay in Python storage and never enter the LLM context window.
+
+6. **Incomplete results?** Call `get_index_status()` — a folder may still be
+   indexing, or files may have failed (`list_index_problems`).
 
 ## Best practices to maintain
 
@@ -552,6 +559,20 @@ def request_asset(
     return retrieval.request_asset(_viewer(), file_id, asset_type, slug, params)
 
 
+from .mcp_tools import files as _file_tools  # noqa: E402
+from .mcp_tools import status as _status_tools  # noqa: E402
+
+_status_tools.register(mcp, _viewer)
+# Hidden (not listed, "Unknown tool" when called) unless the calling
+# personal key has "File access (MCP)" switched on — see mcp_tools/files.
+_file_tools.register(mcp, account_id=lambda: _account_id(), key_id=lambda: _current_key_id.get())
+
+
+def _account_id() -> int | None:
+    """The calling account for write checks; None = unrestricted single-user."""
+    return _viewer().user_id
+
+
 # ---------------------------------------------------------------------------
 # Middleware: resolve the caller via Authorization: Bearer vk_… and stash
 # their email on the ContextVar before any tool runs.
@@ -570,10 +591,23 @@ class BearerAuthMiddleware(BaseHTTPMiddleware):
         s = get_settings()
         if s.single_user or s.dev_user:
             # Local-dev modes: identity comes from env, not from the wire.
+            # A personal key, if one is sent anyway, still selects its own
+            # per-key settings (file tools); identity stays the env's.
+            key_id = None
+            bearer = _extract_bearer(request)
+            if bearer:
+                from .api.routes.api_keys import commit_best_effort, key_identity_for_token
+
+                with session_scope() as db:
+                    found = key_identity_for_token(db, bearer)
+                    commit_best_effort(db)
+                key_id = found[2] if found else None
             ctx_token = _current_user.set(None)
+            key_token = _current_key_id.set(key_id)
             try:
                 return await call_next(request)
             finally:
+                _current_key_id.reset(key_token)
                 _current_user.reset(ctx_token)
 
         bearer = _extract_bearer(request)
@@ -582,13 +616,14 @@ class BearerAuthMiddleware(BaseHTTPMiddleware):
 
         # Imported lazily to avoid a circular import at module load time
         # (auth routes depend on db.models which may not yet be ready).
-        from .api.routes.api_keys import commit_best_effort, identity_for_token
+        from .api.routes.api_keys import commit_best_effort, key_identity_for_token
         from .api.routes.company_keys import (
             USER_EMAIL_HEADER,
             is_company_bearer,
             resolve_company_identity,
         )
 
+        key_id: int | None = None
         if is_company_bearer(bearer):
             # Company key (cvk_…) + user email — either the dedicated
             # header or embedded as "cvk_…:email". Resolves through the
@@ -607,16 +642,19 @@ class BearerAuthMiddleware(BaseHTTPMiddleware):
                 # (email, account_id) — the id is the ACCOUNT the key was
                 # minted under; that, not the email, drives every visibility
                 # filter. None covers both invalid tokens and orphaned keys.
-                identity = identity_for_token(db, bearer)
+                found = key_identity_for_token(db, bearer)
                 commit_best_effort(db)
 
-            if identity is None:
+            if found is None:
                 return _unauthorized("Invalid or revoked API key")
+            identity, key_id = (found[0], found[1]), found[2]
 
         ctx_token = _current_user.set(identity)
+        key_token = _current_key_id.set(key_id)
         try:
             return await call_next(request)
         finally:
+            _current_key_id.reset(key_token)
             _current_user.reset(ctx_token)
 
 

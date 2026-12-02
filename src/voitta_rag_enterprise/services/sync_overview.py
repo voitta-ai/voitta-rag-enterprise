@@ -324,13 +324,22 @@ def file_problems(
     *,
     states: tuple[str, ...] = ("error", "unsupported"),
     limit: int = 50,
+    dir: str | None = None,
 ) -> list[FileProblem]:
-    """Files in a folder that did not index, with the recorded reason."""
+    """Files in a folder that did not index, with the recorded reason.
+
+    ``dir`` limits the list to that subtree (relative to the folder root).
+    """
     if not viewer.can_see_folder(db, folder_id) or db.get(Folder, folder_id) is None:
         raise ValueError(f"Folder {folder_id} not found")
+    conds = [File.folder_id == folder_id, File.state.in_(states)]
+    if dir:
+        from .file_ops.paths import normalize_rel, under_prefix
+
+        conds.append(under_prefix(File.rel_path, normalize_rel(dir, allow_root=True)))
     rows = db.execute(
         select(File)
-        .where(File.folder_id == folder_id, File.state.in_(states))
+        .where(*conds)
         .order_by(File.rel_path)
         .limit(max(1, min(limit, 500)))
     ).scalars()
@@ -346,21 +355,36 @@ def file_problems(
     ]
 
 
-def recent_jobs_view(db: Session, viewer: Viewer, *, limit: int = 30) -> list[dict[str, Any]]:
-    """Recent + running jobs on visible folders (same query as the Jobs panel)."""
+def recent_jobs_view(
+    db: Session, viewer: Viewer, *, limit: int = 30, folder_id: int | None = None
+) -> list[dict[str, Any]]:
+    """Recent + running jobs on visible folders (same query as the Jobs panel).
+
+    ``folder_id`` keeps only that folder's jobs. The underlying listing is
+    "the N most recent jobs overall", so a folder filter scans a wider
+    window (up to 2000 jobs) before trimming to ``limit``.
+    """
     from .job_listing import recent_visible_jobs
 
-    listing = recent_visible_jobs(db, viewer.visible_folder_ids(db), limit=limit)
+    if folder_id is not None and not viewer.can_see_folder(db, folder_id):
+        raise ValueError(f"Folder {folder_id} not found")
+    window = limit if folder_id is None else min(2000, max(limit * 20, 200))
+    listing = recent_visible_jobs(db, viewer.visible_folder_ids(db), limit=window)
     out: list[dict[str, Any]] = []
     for j in listing.jobs:
         payload = job_payload(j)
+        job_folder = folder_active.folder_id_for_payload(db, payload)
+        if folder_id is not None and job_folder != folder_id:
+            continue
+        if len(out) >= limit and j.state != "running":
+            continue
         file_id = payload.get("file_id")
         out.append(
             {
                 "job_id": j.id,
                 "kind": j.kind,
                 "state": j.state,
-                "folder_id": folder_active.folder_id_for_payload(db, payload),
+                "folder_id": job_folder,
                 "file": listing.file_paths.get(file_id) if isinstance(file_id, int) else None,
                 "attempts": j.attempts,
                 "enqueued_at": _iso(j.enqueued_at),
@@ -368,5 +392,165 @@ def recent_jobs_view(db: Session, viewer: Viewer, *, limit: int = 30) -> list[di
                 "finished_at": _iso(j.finished_at),
                 "error": j.error,
             }
+        )
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Per-file indexing status (MCP get_file_status / wait_for_indexing)
+# ---------------------------------------------------------------------------
+
+#: A file in one of these states won't change again without a new job.
+FINAL_FILE_STATES = frozenset({"indexed", "error", "unsupported", "deleted"})
+#: Job kinds that (re)index a file — what "still being indexed" means.
+_INDEXING_KINDS = ("extract", "embed_text", "embed_image", "reindex_folder")
+MAX_STATUS_FILES = 200
+
+
+class FileJob(BaseModel):
+    kind: str
+    state: str  # queued | running
+    queued_ahead: int | None = None  # queued jobs that run first; None when running
+
+
+class FileStatus(BaseModel):
+    file_id: int | None = None
+    folder_id: int | None = None
+    path: str | None = None
+    status: str = "ok"  # ok | not_found
+    state: str | None = None
+    error: str | None = None
+    size_bytes: int | None = None
+    last_indexed_at: str | None = None
+    job: FileJob | None = None
+    done: bool = False  # final state AND no indexing job pending
+
+    @classmethod
+    def missing(cls, *, file_id: int | None = None, folder_id: int | None = None,
+                path: str | None = None) -> FileStatus:
+        # A missing file can't change any more: "done" for waiters.
+        return cls(file_id=file_id, folder_id=folder_id, path=path,
+                   status="not_found", done=True)
+
+
+def _pending_jobs(db: Session, file_ids: set[int]) -> dict[int, Job]:
+    """Queued/running indexing job per file (running wins over queued)."""
+    found: dict[int, Job] = {}
+    if not file_ids:
+        return found
+    rows = db.execute(
+        select(Job).where(Job.state.in_(("queued", "running")), Job.kind.in_(_INDEXING_KINDS))
+    ).scalars()
+    for j in rows:
+        payload = job_payload(j)
+        ids: list[int] = []
+        if isinstance(payload.get("file_id"), int):
+            ids = [payload["file_id"]]
+        elif isinstance(payload.get("file_ids"), list):
+            ids = [i for i in payload["file_ids"] if isinstance(i, int)]
+        for fid in ids:
+            if fid not in file_ids:
+                continue
+            prev = found.get(fid)
+            if prev is None or (prev.state != "running" and j.state == "running"):
+                found[fid] = j
+    return found
+
+
+def _queued_ahead(db: Session, job: Job) -> int:
+    """Queued jobs the worker claims before ``job`` (order: priority desc, id)."""
+    return int(
+        db.execute(
+            select(func.count(Job.id)).where(
+                Job.state == "queued",
+                (Job.priority > job.priority)
+                | ((Job.priority == job.priority) & (Job.id < job.id)),
+            )
+        ).scalar_one()
+    )
+
+
+def file_status(
+    db: Session,
+    viewer: Viewer,
+    *,
+    file_ids: list[int] | None = None,
+    folder_id: int | None = None,
+    paths: list[str] | None = None,
+) -> list[FileStatus]:
+    """Indexing status of files, by id or by (folder, path).
+
+    Files the viewer can't see answer exactly like missing ones
+    (``status="not_found"``), so ids in other people's folders aren't
+    probeable. Results keep the request's order.
+    """
+    from .file_ops.paths import nfc_nfd_variants, normalize_rel
+
+    if (file_ids is None) == (paths is None):
+        raise ValueError("Pass either file_ids, or folder_id with paths")
+    requested = file_ids if file_ids is not None else paths
+    if not requested:
+        return []
+    if len(requested) > MAX_STATUS_FILES:
+        raise ValueError(f"At most {MAX_STATUS_FILES} files per call")
+
+    rows: list[File | None] = []
+    if file_ids is not None:
+        by_id = {
+            f.id: f
+            for f in db.execute(select(File).where(File.id.in_(file_ids))).scalars()
+        }
+        rows = [by_id.get(i) for i in file_ids]
+    else:
+        if folder_id is None:
+            raise ValueError("folder_id is required with paths")
+        if not viewer.can_see_folder(db, folder_id):
+            return [FileStatus.missing(folder_id=folder_id, path=p) for p in paths]
+        rels = [normalize_rel(p) for p in paths]
+        variants = {v: r for r in rels for v in nfc_nfd_variants(r)}
+        by_path: dict[str, File] = {}
+        for f in db.execute(
+            select(File).where(
+                File.folder_id == folder_id,
+                File.rel_path.in_(list(variants)),
+                File.state != "deleted",
+            )
+        ).scalars():
+            by_path[variants.get(f.rel_path, f.rel_path)] = f
+        rows = [by_path.get(r) for r in rels]
+
+    visible = viewer.visible_folder_ids(db)
+    rows = [f if f is not None and (visible is None or f.folder_id in visible) else None
+            for f in rows]
+    jobs = _pending_jobs(db, {f.id for f in rows if f is not None})
+
+    out: list[FileStatus] = []
+    for i, f in enumerate(rows):
+        if f is None:
+            if file_ids is not None:
+                out.append(FileStatus.missing(file_id=file_ids[i]))
+            else:
+                out.append(FileStatus.missing(folder_id=folder_id, path=paths[i]))
+            continue
+        j = jobs.get(f.id)
+        job = None
+        if j is not None:
+            job = FileJob(
+                kind=j.kind,
+                state=j.state,
+                queued_ahead=_queued_ahead(db, j) if j.state == "queued" else None,
+            )
+        out.append(
+            FileStatus(
+                file_id=f.id,
+                folder_id=f.folder_id,
+                path=f.rel_path,
+                state=f.state,
+                error=f.error,
+                size_bytes=f.size_bytes,
+                last_indexed_at=_iso(f.last_indexed_at),
+                job=job,
+                done=f.state in FINAL_FILE_STATES and job is None,
+            )
         )
     return out

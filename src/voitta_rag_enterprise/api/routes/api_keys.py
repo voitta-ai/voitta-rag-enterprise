@@ -28,7 +28,7 @@ from ...db.database import session_scope
 from ...db.models import ApiKey, User
 from ...services import events
 from ...services.acl import CurrentUser
-from ..deps import current_user, db_session
+from ..deps import current_user, db_session, real_user
 
 logger = logging.getLogger(__name__)
 
@@ -105,6 +105,21 @@ def verify_token(db: Session, token: str) -> ApiKey | None:
     return key
 
 
+def key_identity_for_token(db: Session, bearer: str) -> tuple[str, int, int] | None:
+    """Like :func:`identity_for_token`, plus the key's own id.
+
+    ``(email, account_id, key_id)`` — MCP needs the key id for per-key
+    settings (the file tools). Bumps ``last_used_at``; the caller commits.
+    """
+    key = verify_token(db, bearer)
+    if key is None:
+        return None
+    user = db.get(User, key.user_id)
+    if user is None:
+        return None
+    return (user.email, user.id, key.id)
+
+
 def identity_for_token(db: Session, bearer: str) -> tuple[str, int] | None:
     """Resolve a bearer token to ``(email, account_id)``, or None.
 
@@ -127,12 +142,24 @@ def identity_for_token(db: Session, bearer: str) -> tuple[str, int] | None:
     return (user.email, user.id)
 
 
+class KeyFolderOut(BaseModel):
+    id: int
+    display_name: str
+    # False: the account can no longer write this folder (sharing revoked,
+    # folder became synced). Kept so the UI can show it and offer removal;
+    # MCP ignores it either way.
+    eligible: bool
+
+
 class ApiKeyOut(BaseModel):
     id: int
     name: str
     prefix: str
     created_at: int
     last_used_at: int | None
+    # MCP file management: off by default; while off the tools are hidden.
+    mcp_file_access: bool = False
+    mcp_folders: list[KeyFolderOut] = Field(default_factory=list)
 
 
 class ApiKeyCreatedOut(ApiKeyOut):
@@ -145,13 +172,41 @@ class ApiKeyCreateIn(BaseModel):
     name: str = Field(..., min_length=1, max_length=MAX_KEY_NAME_LEN)
 
 
-def _to_out(k: ApiKey) -> ApiKeyOut:
+def _key_folders(db: Session, keys: list[ApiKey]) -> dict[int, list[KeyFolderOut]]:
+    """Enabled folders per key, with whether each is still writable."""
+    from ...db.models import ApiKeyFolder, Folder
+    from ...services.file_ops.access import write_denial
+
+    out: dict[int, list[KeyFolderOut]] = {k.id: [] for k in keys}
+    if not keys:
+        return out
+    owner = {k.id: k.user_id for k in keys}
+    rows = db.execute(
+        select(ApiKeyFolder.key_id, Folder)
+        .join(Folder, Folder.id == ApiKeyFolder.folder_id)
+        .where(ApiKeyFolder.key_id.in_(list(owner)))
+        .order_by(Folder.display_name)
+    ).all()
+    for key_id, folder in rows:
+        out[key_id].append(
+            KeyFolderOut(
+                id=folder.id,
+                display_name=folder.display_name,
+                eligible=write_denial(db, folder, owner[key_id]) is None,
+            )
+        )
+    return out
+
+
+def _to_out(k: ApiKey, folders: list[KeyFolderOut] | None = None) -> ApiKeyOut:
     return ApiKeyOut(
         id=k.id,
         name=k.name,
         prefix=k.prefix,
         created_at=k.created_at,
         last_used_at=k.last_used_at,
+        mcp_file_access=bool(k.mcp_file_access),
+        mcp_folders=folders or [],
     )
 
 
@@ -169,7 +224,8 @@ def build_keys_state(db: Session, user_id: int) -> list[dict]:
         .scalars()
         .all()
     )
-    return [_to_out(k).model_dump() for k in rows]
+    folders = _key_folders(db, list(rows))
+    return [_to_out(k, folders[k.id]).model_dump() for k in rows]
 
 
 def publish_keys_state(user_id: int) -> None:
@@ -199,7 +255,8 @@ def list_keys(
         .scalars()
         .all()
     )
-    return [_to_out(k) for k in rows]
+    folders = _key_folders(db, list(rows))
+    return [_to_out(k, folders[k.id]) for k in rows]
 
 
 @router.post("/keys", response_model=ApiKeyCreatedOut)
@@ -247,3 +304,64 @@ def delete_key(
     db.commit()
     logger.info("api_key.delete user=%s id=%d", user.email, key_id)
     publish_keys_state(user.id)
+
+
+class FileAccessIn(BaseModel):
+    enabled: bool
+    folder_ids: list[int] = Field(default_factory=list, max_length=500)
+
+
+@router.patch("/keys/{key_id}/file-access", response_model=ApiKeyOut)
+def set_file_access(
+    key_id: int,
+    body: FileAccessIn,
+    db: Session = Depends(db_session),
+    user: CurrentUser = Depends(current_user),
+    me: CurrentUser = Depends(real_user),
+) -> ApiKeyOut:
+    """Switch MCP file management on/off for a key and set its folders.
+
+    ``folder_ids`` replaces the key's folder list. Each must be a regular
+    folder the key's account can write (400 otherwise). Off by default;
+    while off, the key's MCP sessions don't even list the file tools.
+
+    Session cookie only (all of ``/api/auth/*``), so a key can never grant
+    itself access. Refused while an admin is viewing as someone else: this
+    changes what a credential may do, so only its real owner decides.
+    """
+    from ...db.models import ApiKeyFolder, Folder
+    from ...services.file_ops.access import write_denial
+
+    if me.id != user.id:
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            "Stop viewing as another user to change API key settings.",
+        )
+    row = db.get(ApiKey, key_id)
+    if row is None or row.user_id != user.id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Key not found")
+
+    wanted = list(dict.fromkeys(body.folder_ids))
+    bad = [
+        fid for fid in wanted if write_denial(db, db.get(Folder, fid), user.id) is not None
+    ]
+    if bad:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            f"Not a folder you can write files into: {bad}. Only regular "
+            "folders you own (or administer) can be enabled — not synced or "
+            "linked ones.",
+        )
+
+    row.mcp_file_access = body.enabled
+    db.query(ApiKeyFolder).filter(ApiKeyFolder.key_id == key_id).delete()
+    for fid in wanted:
+        db.add(ApiKeyFolder(key_id=key_id, folder_id=fid))
+    db.commit()
+    db.refresh(row)
+    logger.info(
+        "api_key.file_access user=%s id=%d enabled=%s folders=%s",
+        user.email, key_id, body.enabled, wanted,
+    )
+    publish_keys_state(user.id)
+    return _to_out(row, _key_folders(db, [row])[row.id])

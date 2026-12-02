@@ -92,6 +92,10 @@ def init_db() -> None:
     try:
         raw_conn.executescript(sql)
         _ensure_column(raw_conn, "users", "is_admin", "INTEGER NOT NULL DEFAULT 0")
+        # MCP file-management switch per API key; 0 = off (tools hidden).
+        _ensure_column(
+            raw_conn, "api_keys", "mcp_file_access", "INTEGER NOT NULL DEFAULT 0"
+        )
         # Multi-account users: rebuild the table when the legacy email-UNIQUE
         # constraint is still present (fresh DBs are born with the new shape
         # via schema.sql). Must run before anything inserts a second account

@@ -118,17 +118,28 @@ An install picks its profile on first start and records it: `VOITTA_EMBEDDING_PR
 
 ## MCP server
 
-```bash
-make mcp                    # listens on $VOITTA_MCP_PORT (8001)
-```
+Served at `/mcp` on the main port (streamable HTTP; `make mcp` runs it
+standalone on `$VOITTA_MCP_PORT`). Clients authenticate with an API key from
+Settings → API keys: `Authorization: Bearer vk_…` (personal), or a company
+key `cvk_…` plus the user's email.
 
-Exposes 12 tools:
+Tools for every key:
 
-- **Search & retrieval** — `search`, `search_images`, `get_file`, `get_chunk_range`, `get_chunk_images`, `get_image`, `list_indexed_folders`, `resolve_url`.
-- **Page-level views** — `list_page_images`, `get_page_image` (per-page WebP renders for PDFs + cross-file Workspace slide thumbnails).
+- **Search & retrieval** — `search`, `search_images`, `get_file`, `get_chunk_range`, `get_chunk_images`, `get_image`, `list_indexed_folders`, `resolve_url`, `get_workbook`.
+- **Page-level views** — `list_page_images`, `get_page_image`, `get_page_layout` (per-page WebP renders and layout blocks for PDFs + cross-file Workspace slide thumbnails).
 - **On-demand assets** — `list_assets`, `request_asset` (mint signed URLs for CAD projections, CAD 3D meshes (`asset_type="cad_mesh"` → `urls["mesh"]` → fetch GLB bytes for three.js / `GLTFLoader`), and other parser-declared derived views; URLs are absolute when `VOITTA_PUBLIC_BASE_URL` is set, otherwise relative paths).
+- **Index status** — `get_index_status`, `get_file_status`, `list_index_problems`, `list_recent_jobs`, `wait_for_indexing`: is a folder still indexing, did a file fail and why, where is it in the queue.
 
-ACL identity comes from the `X-User-Name` header.
+**File management — opt-in per key.** `list_writable_folders`, `upload_file`,
+`create_directory`, `move_items`, `copy_items`, `delete_items`. Off by
+default: a key without it doesn't even see these tools (a call answers
+"Unknown tool", like a tool that doesn't exist). Turn it on per personal key
+in Settings → API keys → *File access (MCP)* and pick the folders it may
+modify; only regular folders you can write qualify (not synced or linked
+ones). No top-level folder management over MCP. Details:
+[docs/API.md — MCP](docs/API.md#mcp).
+
+Everything is limited to the folders the key's account can see.
 
 ## In-app assistant
 

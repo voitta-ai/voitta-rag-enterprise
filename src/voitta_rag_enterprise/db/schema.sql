@@ -277,9 +277,22 @@ CREATE TABLE IF NOT EXISTS api_keys (
     prefix         TEXT NOT NULL,                       -- first chars of the token, e.g. "vk_abc123"
     key_hash       TEXT NOT NULL UNIQUE,                -- sha256 hex of the full token
     created_at     INTEGER NOT NULL,
-    last_used_at   INTEGER
+    last_used_at   INTEGER,
+    -- MCP file management (upload/move/copy/delete tools). Off by default:
+    -- while 0 the tools are not even listed for this key.
+    mcp_file_access INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_api_keys_user ON api_keys(user_id);
+
+-- Folders an API key may modify through the MCP file tools. An upper
+-- bound only: every call also re-checks that the key's account can still
+-- write the folder. Rows go with the key or the folder.
+CREATE TABLE IF NOT EXISTS api_key_folders (
+    key_id     INTEGER NOT NULL REFERENCES api_keys(id) ON DELETE CASCADE,
+    folder_id  INTEGER NOT NULL REFERENCES folders(id) ON DELETE CASCADE,
+    PRIMARY KEY (key_id, folder_id)
+);
+CREATE INDEX IF NOT EXISTS idx_api_key_folders_folder ON api_key_folders(folder_id);
 
 -- Company API keys ("cvk_…"). One key grants access for a whole company
 -- scope: a Clerk org (company_id='org_…') or the native deployment space

@@ -349,14 +349,18 @@ def _require_writer(
     config stay behind ``_require_owner`` / ``check_owner``. Same 404
     non-probeability contract as ``_require_owner``.
     """
+    from ...services.file_ops.access import WriteDenied, write_denial
+
     folder = db.get(Folder, folder_id)
-    if folder is None or not user_can_see_folder(db, folder_id, user.id):
+    denied = write_denial(db, folder, user.id)
+    if denied is WriteDenied.NOT_FOUND:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Folder not found")
-    if not can_write_folder(db, folder_id, user.id):
+    if denied is WriteDenied.READ_ONLY:
         raise HTTPException(
             status.HTTP_403_FORBIDDEN,
             "Only the folder owner or an admin can modify files here.",
         )
+    # IN_PLACE / SYNCED are reported by _require_regular with the action.
     return folder
 
 
@@ -1736,6 +1740,7 @@ def _require_regular(folder: Folder, source: FolderSyncSource | None, action: st
     In-place folders also have a sync-source row today, but the explicit
     check keeps that guarantee independent of how they are stored.
     """
+    # Same rules as services/file_ops/access.write_denial (MCP uses that).
     if indexes_in_place(folder):
         raise HTTPException(
             status.HTTP_409_CONFLICT,
