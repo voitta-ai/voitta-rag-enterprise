@@ -30,7 +30,7 @@ from watchdog.observers.api import BaseObserver
 
 from ..config import get_settings
 from ..db.database import session_scope
-from ..db.models import File, Folder
+from ..db.models import Folder
 from . import job_queue
 from .ignore import IgnoreMatcher
 from .ignore import from_settings as _ignore_from_settings
@@ -188,75 +188,23 @@ class _FolderHandler(FileSystemEventHandler):
             self.debouncer.schedule(self._key(dst), lambda: self._upsert_and_enqueue(dst))
 
     def _upsert_and_enqueue(self, rel: str) -> None:
+        # The row upsert, extract enqueue, card trigger and file.upserted
+        # publish live in file_ops.registry, shared with upload and copy.
+        # This is still the only card trigger for files that land on disk
+        # outside the API (rsync, scp, NFS drops).
+        from .file_ops import expected
+        from .file_ops.registry import register_path
+
         abs_path = self.folder_root / rel
-        if not abs_path.exists() or not abs_path.is_file():
-            return
         try:
-            stat = abs_path.stat()
+            st = abs_path.stat()
         except OSError:
             return
-        if stat.st_size > self.max_file_bytes:
-            logger.info(
-                "watcher: skipping %s in folder %d — %d bytes exceeds max_file_bytes",
-                rel,
-                self.folder_id,
-                stat.st_size,
-            )
+        # Our own move/upload/copy already registered this exact file; the
+        # event is its echo. Skipping avoids re-hashing a moved large file.
+        if expected.is_expected(self.folder_id, rel, st):
             return
-        file_id: int | None = None
-        with session_scope() as s:
-            file = s.execute(
-                select(File).where(File.folder_id == self.folder_id, File.rel_path == rel)
-            ).scalar_one_or_none()
-            now = int(time.time())
-            is_new_row = file is None or file.state == "deleted"
-            if file is None:
-                file = File(
-                    folder_id=self.folder_id,
-                    rel_path=rel,
-                    size_bytes=stat.st_size,
-                    mtime_ns=stat.st_mtime_ns,
-                    last_seen_at=now,
-                    state="pending",
-                )
-                s.add(file)
-                s.flush()
-            else:
-                file.size_bytes = stat.st_size
-                file.mtime_ns = stat.st_mtime_ns
-                file.last_seen_at = now
-                if file.state == "deleted":
-                    file.state = "pending"
-            file_id = file.id
-            job_queue.enqueue(
-                s, "extract", {"file_id": file.id}, dedup_key=f"extract:{file.id}"
-            )
-            # A NEW file inside a subdirectory may have brought that
-            # subdirectory into existence — refresh the folder's search
-            # cards so its name is findable without waiting for a restart.
-            # This is the only card trigger for files that land on disk
-            # outside the upload/sync endpoints (rsync, scp, NFS drops).
-            # Deduped per folder and a no-op diff when the subdir set is
-            # unchanged, so bulk drops cost one-ish rebuild, not thousands.
-            if is_new_row and "/" in rel:
-                self._enqueue_card_rebuild(s)
-        logger.debug(
-            "watcher: %s %s in folder %d (file_id=%s)",
-            "registered" if is_new_row else "updated",
-            rel,
-            self.folder_id,
-            file_id,
-        )
-        # Outside the session: tell the SPA the row exists *now*, in
-        # ``state='pending'``. Without this the file stays invisible to
-        # the UI until the worker finishes extracting and emits its own
-        # event — which can be many minutes for a multi-PDF batch
-        # behind ``_EXTRACT_LOCK``. The result was the user complaint:
-        # uploaded files don't show up in counters / file list.
-        if file_id is not None:
-            from .indexing import publish_file_upserted
-
-            publish_file_upserted(file_id)
+        register_path(self.folder_id, rel, abs_path, max_file_bytes=self.max_file_bytes)
 
     def _mark_deleted(self, rel: str) -> None:
         # We deliberately don't publish file.upserted here — emitting an
@@ -265,15 +213,18 @@ class _FolderHandler(FileSystemEventHandler):
         # ``file.deleted`` event. Skipping keeps the UI flicker-free;
         # the worker's terminal event is the only one the SPA acts on
         # for deletes.
+        #
+        # Conditional UPDATE (not read-then-write): if a move just changed
+        # this row's path, the statement waits for the move's commit and
+        # then matches nothing — the moved file stays indexed.
+        from .file_ops.registry import mark_deleted_if_at
+
         with session_scope() as s:
-            file = s.execute(
-                select(File).where(File.folder_id == self.folder_id, File.rel_path == rel)
-            ).scalar_one_or_none()
-            if file is None or file.state == "deleted":
+            file_id = mark_deleted_if_at(s, folder_id=self.folder_id, rel=rel)
+            if file_id is None:
                 return
-            file.state = "deleted"
             job_queue.enqueue(
-                s, "delete_file", {"file_id": file.id}, dedup_key=f"delete:{file.id}"
+                s, "delete_file", {"file_id": file_id}, dedup_key=f"delete:{file_id}"
             )
             # Mirror of the upsert-side trigger: losing a subdirectory's
             # last file should drop that subdirectory's card.

@@ -306,10 +306,7 @@ def _deliverable(
         return sub.is_admin
     if etype.startswith("keys."):
         return event.get("user_id") == sub.user_id
-    if allowed is None:
-        return True
-    fid = events._event_folder_id(event)
-    return fid is None or fid in allowed
+    return events.moved_delete_visible(event, allowed)
 
 
 async def _pump(ws: WebSocket, sub: events.Subscription) -> None:

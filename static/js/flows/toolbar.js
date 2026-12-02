@@ -9,7 +9,8 @@ import { api } from "../api.js";
 import { closeModal, isRootConfigured, openModal, openSubfolderModal } from "../modals/new-folder.js";
 import { confirmRemoval } from "../modals/confirm-remove.js";
 import { openRenameModal } from "../modals/rename-folder.js";
-import { getLocation, getSelectedFileId, getSelectedFolderId, getSelectedRelDir, openLocation, removeGhostDir, setSelection } from "./selection.js";
+import { currentTargets, deleteMultiSelection, openItemRename, updateFileActionButtons } from "./file-actions.js";
+import { getLocation, getMultiSelection, getSelectedFileId, getSelectedFolderId, getSelectedRelDir, openLocation, removeGhostDir, setSelection } from "./selection.js";
 import { scheduleFullRender } from "../render/render-loop.js";
 import { files, folders, jobs } from "../store.js";
 
@@ -103,11 +104,25 @@ export function updateToolbarState() {
         (canWrite && !isRoot && !selectedFileId && !!selectedRelDir && isRegular) ||
         (canWrite && !!selectedFileId && isRegular)
     );
-    $("#btn-remove").disabled = !canRemove;
-    // Rename is a top-level, owner-only action (it can move the directory
-    // on disk + relabel the folder). Disabled for subdirs, files, and
-    // read-only (someone else's shared) folders.
-    $("#btn-rename").disabled = !folder || !isOwned || !isRoot;
+    // A multi-selection (Cmd/Ctrl/Shift-click) replaces the single target.
+    const multi = getMultiSelection();
+    const multiFolder = multi.length
+        ? folders.get().find((f) => f.id === multi[0].folderId)
+        : null;
+    const multiWritable = !!(multiFolder && multiFolder.writable
+        && (multiFolder.sync_source_kind || "regular") === "regular");
+    $("#btn-remove").disabled = multi.length > 1 ? !multiWritable : !canRemove;
+    // Rename: a top-level folder (owner only — it relabels and can move the
+    // directory on disk), or a file / subfolder (writable regular folders,
+    // via the move API). One item at a time.
+    const renameBtn = $("#btn-rename");
+    const canRenameItem = canWrite && isRegular && (!!selectedFileId || (!isRoot && !!selectedRelDir));
+    renameBtn.disabled = multi.length > 1 || !folder
+        || (isRoot ? !isOwned : !canRenameItem);
+    renameBtn.title = isRoot
+        ? "Rename the selected folder (label and/or directory on disk)"
+        : "Rename the selected file or subfolder (the index is kept)";
+    updateFileActionButtons();
 }
 
 // ---------------------------------------------------------------------------
@@ -234,6 +249,7 @@ $("#reindex-start").addEventListener("click", async () => {
 });
 
 $("#btn-remove").addEventListener("click", async () => {
+    if (await deleteMultiSelection()) return;
     const folderId = getSelectedFolderId();
     if (!folderId) return;
     const folder = folders.get().find((f) => f.id === folderId);
@@ -299,6 +315,11 @@ $("#btn-remove").addEventListener("click", async () => {
 $("#btn-rename").addEventListener("click", () => {
     const folder = folders.get().find((f) => f.id === getSelectedFolderId());
     if (!folder) return;
+    const t = currentTargets();
+    if (t && t.items.length === 1) {
+        openItemRename(t.folder, t.items[0]);
+        return;
+    }
     openRenameModal(folder);
 });
 

@@ -758,6 +758,55 @@ def _image_payload(p: ImagePoint, file_ids: list[int]) -> dict:
     return payload
 
 
+def relocate_file_points(
+    file_id: int, *, folder_id: int, file_path: str, allowed_users: list[int]
+) -> None:
+    """Rewrite the location fields of a moved file's points.
+
+    Chunk points: every point with this ``file_id`` (one filtered
+    ``set_payload``). Image points: only those this file owns alone — a
+    point shared with other files (identical image bytes) keeps the first
+    owner's location, as it would after a fresh index; search reads the
+    real location from SQL either way.
+    """
+    payload = {"folder_id": folder_id, "file_path": file_path, "allowed_users": allowed_users}
+    chunks_name = chunks_collection()
+    images_name = images_collection()
+
+    def _do() -> None:
+        client = get_client()
+        if client.collection_exists(chunks_name):
+            client.set_payload(
+                chunks_name,
+                payload=payload,
+                points=qm.FilterSelector(
+                    filter=qm.Filter(
+                        must=[qm.FieldCondition(key="file_id", match=qm.MatchValue(value=file_id))]
+                    )
+                ),
+            )
+        if not client.collection_exists(images_name):
+            return
+        offset = None
+        while True:
+            res, offset = client.scroll(
+                images_name,
+                scroll_filter=qm.Filter(
+                    must=[qm.FieldCondition(key="file_ids", match=qm.MatchValue(value=file_id))]
+                ),
+                limit=1000,
+                offset=offset,
+                with_payload=["file_ids"],
+            )
+            sole = [p.id for p in res if list((p.payload or {}).get("file_ids") or []) == [file_id]]
+            if sole:
+                client.set_payload(images_name, payload=payload, points=sole)
+            if offset is None:
+                return
+
+    run_on_qdrant(_do)
+
+
 def remove_file_from_image_points(file_id: int) -> list[int]:
     """Drop ``file_id`` from every image point's ``file_ids``; delete points that empty.
 

@@ -139,6 +139,12 @@ BEARER = {
     "POST /api/folders/{folder_id}/sync/microsoft/auth",
     "POST /api/folders/{folder_id}/sync/trigger",
     "POST /api/folders/{folder_id}/upload",
+    # File management (api/routes/file_ops.py).
+    "GET /api/folders/{folder_id}/archive",
+    "GET /api/folders/{folder_id}/files/lookup",
+    "POST /api/folders/{folder_id}/copy",
+    "POST /api/folders/{folder_id}/delete",
+    "POST /api/folders/{folder_id}/move",
     "PUT /api/folders/{folder_id}/dir-meta",
     "PUT /api/folders/{folder_id}/sync",
     "GET /api/files/{file_id}",

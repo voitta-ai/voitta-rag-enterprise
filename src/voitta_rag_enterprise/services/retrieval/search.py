@@ -10,6 +10,7 @@ from ..vector_store import SearchHit
 from ..vector_store import search_chunks as vs_search_chunks
 from ..vector_store import search_images as vs_search_images
 from .common import file_provenance, layout_from_payload
+from .hydrate import hydrate_chunk_hits, hydrate_image_hits
 from .models import ChunkInfo, ImageInfo
 from .viewer import Viewer
 
@@ -25,13 +26,14 @@ def search(
     text_emb = get_text_embedder()
     sparse_emb = get_sparse_embedder()
     with session_scope() as s:
+        flt = viewer.search_filter(s, folder_ids)
         hits = vs_search_chunks(
             dense=text_emb.embed_query(query),
             sparse=sparse_emb.embed_query(query),
             limit=limit,
-            folder_ids=viewer.search_filter(s, folder_ids),
+            folder_ids=flt,
         )
-        return [chunk_from_hit(h, s) for h in hits]
+        return [chunk_from_hit(h, s) for h in hydrate_chunk_hits(s, hits, flt)]
 
 
 def search_images(
@@ -44,12 +46,13 @@ def search_images(
     limit = max(1, min(limit, 100))
     image_emb = get_image_embedder()
     with session_scope() as s:
+        flt = viewer.search_filter(s, folder_ids)
         hits = vs_search_images(
             vector=image_emb.embed_text(query),
             limit=limit,
-            folder_ids=viewer.search_filter(s, folder_ids),
+            folder_ids=flt,
         )
-        return [image_from_hit(h, s) for h in hits]
+        return [image_from_hit(h, s) for h in hydrate_image_hits(s, hits, flt)]
 
 
 def chunk_from_hit(h: SearchHit, s: Session | None = None) -> ChunkInfo:

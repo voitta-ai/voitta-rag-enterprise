@@ -21,7 +21,17 @@ async function req(method, path, body) {
     const r = await fetch(path, opts);
     if (!r.ok) {
         const text = await r.text();
-        throw new Error(`${r.status} ${path}: ${text}`);
+        const err = new Error(`${r.status} ${path}: ${text}`);
+        // Structured fields for callers that branch on the failure (the
+        // message format above is unchanged for everyone else).
+        err.status = r.status;
+        try {
+            const d = JSON.parse(text).detail;
+            err.detail = typeof d === "string" ? d : (d?.message ?? text);
+        } catch {
+            err.detail = text;
+        }
+        throw err;
     }
     if (r.status === 204) return null;
     const ct = r.headers.get("content-type") || "";
@@ -68,7 +78,8 @@ export const api = {
         const all = await Promise.all(fs.map(f => req("GET", `/api/folders/${f.id}/files`)));
         return all.flat();
     },
-    uploadOne: (folderId, file, relDir = "", onProgress = null) => {
+    // ``onConflict``: replace (server default) | skip | rename | fail.
+    uploadOne: (folderId, file, relDir = "", onProgress = null, onConflict = null) => {
         // One file per POST. The server (folders.upload_file) streams the
         // body straight to disk and atomically renames the sidecar into
         // place — so as soon as this Promise resolves, the file exists at
@@ -83,7 +94,10 @@ export const api = {
         // slash. The directory component is already on the wire as
         // the ``rel_dir`` query param, so pass only the basename here.
         form.append("file", file, file.name);
-        const query = relDir ? `?rel_dir=${encodeURIComponent(relDir)}` : "";
+        const params = new URLSearchParams();
+        if (relDir) params.set("rel_dir", relDir);
+        if (onConflict) params.set("on_conflict", onConflict);
+        const query = params.toString() ? `?${params}` : "";
         const url = `/api/folders/${folderId}/upload${query}`;
         return new Promise((resolve, reject) => {
             const xhr = new XMLHttpRequest();
@@ -115,7 +129,7 @@ export const api = {
     },
     uploadBatch: async (
         folderId, files, relDir = "",
-        { concurrency = 3, onFileProgress = null, onFileDone = null, onFileError = null } = {},
+        { concurrency = 3, onFileProgress = null, onFileDone = null, onFileError = null, onConflict = null } = {},
     ) => {
         // Drive N parallel uploadOne calls with a small concurrency cap.
         // Per-file callbacks let the UI render a row per file ("a.pdf —
@@ -145,6 +159,7 @@ export const api = {
                         onFileProgress
                             ? (p) => onFileProgress(idx, file, p)
                             : null,
+                        onConflict,
                     );
                     if (onFileDone) onFileDone(idx, file, resp);
                 } catch (err) {
@@ -159,6 +174,14 @@ export const api = {
     },
     mkdir: (folderId, path) =>
         req("POST", `/api/folders/${folderId}/mkdir`, { path }),
+    // --- File management (api/routes/file_ops.py). Paths are relative to
+    // the folder root; directories and files are handled alike. ---
+    // body: { sources, dest_folder_id?, dest_dir, new_name?, on_conflict }
+    moveItems: (folderId, body) => req("POST", `/api/folders/${folderId}/move`, body),
+    copyItems: (folderId, body) => req("POST", `/api/folders/${folderId}/copy`, body),
+    deleteItems: (folderId, paths) => req("POST", `/api/folders/${folderId}/delete`, { paths }),
+    archiveUrl: (folderId, dir = "") =>
+        `/api/folders/${folderId}/archive${dir ? `?dir=${encodeURIComponent(dir)}` : ""}`,
     // states: null = full reindex; array (e.g. ["error","unsupported"]) =
     // only files currently in those states ("reindex light").
     reindexFolder: (folderId, relDir = "", states = null) =>

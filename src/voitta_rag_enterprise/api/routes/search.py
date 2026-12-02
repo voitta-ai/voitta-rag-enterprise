@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from ...config import get_settings
 from ...services.acl import CurrentUser, visible_folder_ids
 from ...services.embedding import get_image_embedder, get_sparse_embedder, get_text_embedder
+from ...services.retrieval.hydrate import hydrate_chunk_hits, hydrate_image_hits
 from ...services.vector_store import search_chunks, search_images
 from ..deps import current_user, db_session
 
@@ -86,6 +87,9 @@ def search(
             limit=body.limit,
             folder_ids=folder_ids,
         )
+        # Paths and folders come from SQL, stale hits are dropped — see
+        # services/retrieval/hydrate.py (needed for moved files).
+        hits = hydrate_chunk_hits(db, hits, folder_ids)
         out.chunks = [Hit(id=h.id, score=h.score, payload=h.payload) for h in hits]
     if "images" in body.modes:
         image_emb = get_image_embedder()
@@ -100,5 +104,6 @@ def search(
             limit=body.limit,
             folder_ids=folder_ids,
         )
+        hits = hydrate_image_hits(db, hits, folder_ids)
         out.images = [Hit(id=h.id, score=h.score, payload=h.payload) for h in hits]
     return out

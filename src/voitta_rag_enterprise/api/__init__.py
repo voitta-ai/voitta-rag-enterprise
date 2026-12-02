@@ -10,6 +10,7 @@ from .routes.assistant import router as assistant_router
 from .routes.auth import router as auth_router
 from .routes.company_keys import router as company_keys_router
 from .routes.docs import router as docs_router
+from .routes.file_ops import router as file_ops_router
 from .routes.files import router as files_router
 from .routes.folders import router as folders_router
 from .routes.images import router as images_router
@@ -29,6 +30,9 @@ api_router = APIRouter()
 api_router.include_router(auth_router)
 api_router.include_router(api_keys_router)  # same /auth prefix — /auth/keys
 api_router.include_router(company_keys_router)  # /auth/company-keys
+# file_ops before folders: its literal ``/{id}/files/lookup`` must win
+# over any parameterised ``/{id}/files/…`` route.
+api_router.include_router(file_ops_router)  # /folders/{id}/move|copy|delete|archive
 api_router.include_router(folders_router)
 api_router.include_router(sharing_router)  # /folders/{id}/sharing
 api_router.include_router(sharing_groups_router)  # /groups (pick-list)

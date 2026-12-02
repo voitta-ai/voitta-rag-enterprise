@@ -132,6 +132,10 @@ class Settings(BaseSettings):
     sparse_model: str = "Qdrant/bm25"
     sparse_version: str = "bm25@1"
 
+    # Largest directory (sum of file sizes, bytes) the zip download will
+    # stream; bigger ones answer 413. 0 disables the cap.
+    archive_max_bytes: int = 2 * 1024 * 1024 * 1024
+
     # Indexing
     nearby_radius: int = 2
     max_file_bytes: int = 1024 * 1024 * 1024

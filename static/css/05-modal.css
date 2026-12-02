@@ -362,3 +362,6 @@
 .share-error { color: var(--color-error); }
 .hint-inline { color: var(--color-text-tertiary); font-weight: normal; font-size: 11px; }
 .share-footer { display: flex; align-items: center; justify-content: space-between; margin-top: 12px; }
+
+/* Inline error under a modal form (rename item, move / copy). */
+.hint.error-text { color: #dc3545; white-space: pre-wrap; }

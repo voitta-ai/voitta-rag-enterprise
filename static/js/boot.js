@@ -36,6 +36,9 @@ import "./modals/settings.js";  // self-wires user-pill click + Settings modal
 import "./modals/share.js";  // self-wires #share-* modal (opened from tree share pills)
 import "./modals/sync/index.js";  // self-wires #btn-sync + sync modal + GD picker
 import "./flows/upload.js";  // self-wires Upload button + file input
+import "./modals/choose.js";  // self-wires #choose-* pick-one dialog
+import "./flows/file-actions.js";  // self-wires Move / Copy / Download + item rename
+import "./flows/drag-move.js";  // drag files / subfolders onto a folder to move them
 import "./assistant/index.js";  // self-wires the assistant launcher + window
 import { loadAssistantConfig } from "./assistant/config.js";
 import { updateToolbarState } from "./flows/toolbar.js";

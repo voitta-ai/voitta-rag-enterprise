@@ -332,12 +332,7 @@ class Subscription:
         always delivered. The WS pump refreshes ``visible`` before filtering, so
         this read is against an up-to-date set.
         """
-        if self.visible is None:
-            return True
-        fid = _event_folder_id(event)
-        if fid is None:
-            return True
-        return fid in self.visible
+        return moved_delete_visible(event, self.visible)
 
     @property
     def stats(self) -> dict[str, int]:
@@ -347,6 +342,30 @@ class Subscription:
             "dropped": self._dropped,
             "queued": len(self._coalesced) + len(self._discrete),
         }
+
+
+def moved_delete_visible(event: dict[str, Any], visible: set[int] | None) -> bool:
+    """Folder-scoped visibility, plus the cross-folder move rule.
+
+    A file moved between folders produces ``file.upserted`` (destination)
+    and ``file.deleted`` tagged ``moved_to_folder_id`` (source). Coalesced
+    events drain before discrete ones, so a viewer who can see BOTH folders
+    would get the delete after the upsert and lose the file. The delete is
+    therefore only for viewers who can't see the destination.
+    """
+    moved_to = event.get("moved_to_folder_id")
+    if (
+        event.get("type") == "file.deleted"
+        and isinstance(moved_to, int)
+        and (visible is None or moved_to in visible)
+    ):
+        return False
+    if visible is None:
+        return True
+    fid = _event_folder_id(event)
+    if fid is None:
+        return True
+    return fid in visible
 
 
 @asynccontextmanager

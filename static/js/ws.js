@@ -349,6 +349,14 @@ function handleEvent(event) {
         case "file.deleted":
             _queueFileDelete(event.file_id);
             return;
+        case "files.moved":
+            // A move inside one folder: only paths changed. Routed through
+            // the same queue as upserts — field-wise merge — so a queued
+            // upsert still carrying the old path can't land after it.
+            for (const m of event.moves || []) {
+                _queueFileUpsert({ id: m.file_id, folder_id: event.folder_id, rel_path: m.rel_path });
+            }
+            return;
         case "job.started": {
             // started_at_ms is a client-side stamp used by the Jobs panel
             // to render a live "running 12s" suffix on the status pill.

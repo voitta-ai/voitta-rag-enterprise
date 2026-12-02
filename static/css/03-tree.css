@@ -341,6 +341,13 @@
 .tree-row.selected .label,
 .tree-row.selected .chevron { color: #fff; }
 .tree-row.selected .glyph { color: #fff; }
+/* Cmd/Ctrl/Shift-click multi-selection: a tinted row with an accent edge,
+   distinct from the single (solid) selection. */
+.tree-row.multi-selected,
+.tree-row.multi-selected:hover {
+    background: color-mix(in srgb, var(--color-accent) 18%, transparent);
+    box-shadow: inset 3px 0 0 var(--color-accent);
+}
 
 /* Legacy indent span — unused since depth moved to label padding-left.
    Kept hidden in case any cached JS still emits it. */
@@ -625,4 +632,14 @@
     color: var(--color-text-secondary);
     opacity: 0.7;
     cursor: help;
+}
+
+/* Drag-to-move (flows/drag-move.js). */
+.tree-row[draggable="true"] { cursor: grab; }
+.tree-row.dragging { opacity: .45; }
+.tree-row.drop-target,
+.tree-row.drop-target:hover {
+    background: color-mix(in srgb, var(--color-accent) 22%, transparent);
+    outline: 2px dashed var(--color-accent);
+    outline-offset: -2px;
 }

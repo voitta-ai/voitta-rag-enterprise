@@ -21,6 +21,7 @@ def test_indexing_handlers_complete_and_async() -> None:
         "sync",
         "reindex_folder",
         "rebuild_folder_cards",
+        "relocate_vectors",
     }
     for kind, fn in HANDLERS.items():
         assert inspect.iscoroutinefunction(fn), f"{kind} handler must be async"

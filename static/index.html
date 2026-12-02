@@ -478,7 +478,10 @@
                     <button id="btn-upload-folder" class="btn btn-secondary" disabled title="Upload one folder with its full subtree. To add several folders at once, drag them straight onto the folder area below.">📁 Upload folder</button>
                     <button id="btn-reindex" class="btn btn-secondary" disabled title="Hard re-index every file under the selected folder or subfolder">↻ Reindex</button>
                     <button id="btn-sync" class="btn btn-secondary" disabled title="Configure or run a remote sync (e.g. GitHub) for this folder">🔄 Sync</button>
-                    <button id="btn-rename" class="btn btn-secondary" disabled title="Rename the selected folder (label and/or directory on disk)">✏ Rename</button>
+                    <button id="btn-rename" class="btn btn-secondary" disabled title="Rename the selected folder, subfolder or file">✏ Rename</button>
+                    <button id="btn-move" class="btn btn-secondary" disabled title="Move the selected files or subfolders (Cmd/Ctrl-click to select several)">↪ Move…</button>
+                    <button id="btn-copy" class="btn btn-secondary" disabled title="Copy the selected files or subfolders">⧉ Copy…</button>
+                    <button id="btn-download" class="btn btn-secondary" disabled title="Download the selected file, or the selected folder as a zip">⬇ Download</button>
                 </div>
                 <div class="toolbar-divider"></div>
                 <div class="toolbar-group">
@@ -691,6 +694,67 @@
                 <div class="actions actions-right">
                     <button id="rename-save" class="btn btn-primary">Save</button>
                 </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modal: rename a file or subfolder (flows/file-actions.js) -->
+    <div id="item-rename-backdrop" class="modal-backdrop" hidden>
+        <div class="modal">
+            <div class="modal-header">
+                <h3 id="item-rename-title">Rename</h3>
+                <button id="item-rename-close" class="btn-text">×</button>
+            </div>
+            <div class="modal-body">
+                <label for="item-rename-name">New name</label>
+                <input type="text" id="item-rename-name">
+                <p class="hint">The index is kept — no re-indexing, unless the file extension changes.</p>
+                <p class="hint error-text" id="item-rename-error" hidden></p>
+                <div class="actions actions-right">
+                    <button id="item-rename-save" class="btn btn-primary">Rename</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modal: move / copy destination picker (flows/file-actions.js) -->
+    <div id="move-backdrop" class="modal-backdrop" hidden>
+        <div class="modal">
+            <div class="modal-header">
+                <h3 id="move-title">Move</h3>
+                <button id="move-close" class="btn-text">×</button>
+            </div>
+            <div class="modal-body">
+                <p class="hint" id="move-what"></p>
+                <label for="move-folder">Destination folder</label>
+                <select id="move-folder"></select>
+                <label for="move-dir">Inside</label>
+                <select id="move-dir"></select>
+                <label for="move-conflict">If a name already exists</label>
+                <select id="move-conflict">
+                    <option value="fail">Stop and ask</option>
+                    <option value="rename">Keep both (add a number)</option>
+                    <option value="skip">Skip that item</option>
+                </select>
+                <p class="hint" id="move-hint"></p>
+                <p class="hint error-text" id="move-error" hidden></p>
+                <div class="actions actions-right">
+                    <button id="move-submit" class="btn btn-primary">Move</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modal: pick one option (modals/choose.js) -->
+    <div id="choose-backdrop" class="modal-backdrop" hidden>
+        <div class="modal">
+            <div class="modal-header">
+                <h3 id="choose-title"></h3>
+                <button id="choose-close" class="btn-text">×</button>
+            </div>
+            <div class="modal-body">
+                <p id="choose-body"></p>
+                <div class="actions actions-right" id="choose-actions"></div>
             </div>
         </div>
     </div>

@@ -24,6 +24,7 @@ from .folder_cards import run_rebuild_folder_cards
 from .layout import _load_char_to_page, _load_layout_summaries
 from .recovery import reconcile_abandoned_extracts
 from .reindex import run_reindex_folder
+from .relocate import run_relocate_vectors
 from .sync_job import run_sync
 
 HANDLERS = {
@@ -34,6 +35,7 @@ HANDLERS = {
     "sync": run_sync,
     "reindex_folder": run_reindex_folder,
     "rebuild_folder_cards": run_rebuild_folder_cards,
+    "relocate_vectors": run_relocate_vectors,
 }
 
 __all__ = [

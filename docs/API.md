@@ -57,18 +57,102 @@ curl -X DELETE -H "$AUTH" $BASE/folders/42
 
 ## Upload
 
-Multipart; multiple files per request are fine. Files land in the folder
-and are indexed automatically (watcher picks them up).
+Multipart; multiple files per request are fine. Each file is registered
+and queued for indexing as it lands, so the response carries its id.
 
 ```bash
 curl -X POST -H "$AUTH" \
      -F 'file=@q3-summary.pdf' -F 'file=@q3-data.xlsx' \
-     "$BASE/folders/42/upload"              # → 201 {files, count, size_bytes}
+     "$BASE/folders/42/upload"
+# → 201 {files: [{rel_path, size_bytes, outcome, file_id, state}], count, size_bytes}
 
 # Into a subdirectory:
 curl -X POST -H "$AUTH" -F 'file=@notes.md' \
      "$BASE/folders/42/upload?rel_dir=meetings/2026"
+
+# When the name already exists (default: replace):
+curl -X POST -H "$AUTH" -F 'file=@notes.md' \
+     "$BASE/folders/42/upload?on_conflict=rename"   # stores "notes (2).md"
 ```
+
+| `on_conflict` | Existing file | `outcome` |
+|---|---|---|
+| `replace` (default) | overwritten | `created` / `replaced` |
+| `rename` | kept; upload stored as `name (2).ext` | `renamed` |
+| `skip` | kept; upload discarded (`file_id: null`) | `skipped` |
+| `fail` | kept; 409, `detail.committed` lists files already placed by this request | — |
+
+Poll `GET /files/{file_id}` until `state` is `indexed` (or `error` /
+`unsupported`).
+
+## File management
+
+Paths are relative to the folder root and may name files or directories.
+Writes need write access (owner, or an admin the folder is shared with) and
+a **regular** folder — synced folders (GitHub, Drive, SharePoint, …) and
+in-place folders (Drive mount, linked directory) answer 409. A folder you
+can't see answers 404.
+
+```bash
+# Look a file up by path (→ the same metadata as GET /files/{id})
+curl -H "$AUTH" "$BASE/folders/42/files/lookup?path=reports/q3.pdf"
+
+# List with filters; pages are keyset on rel_path, total in X-Total-Count
+curl -H "$AUTH" "$BASE/folders/42/files?dir=reports&recursive=false&state=error&limit=100"
+curl -H "$AUTH" "$BASE/folders/42/files?limit=100&after=reports/q3.pdf"   # next page
+
+# Rename (a move within the same directory)
+curl -X POST -H "$AUTH" -H 'Content-Type: application/json' \
+     -d '{"sources": ["reports/q3.pdf"], "dest_dir": "reports", "new_name": "q3-final.pdf"}' \
+     $BASE/folders/42/move
+
+# Move files and directories, also into another folder
+curl -X POST -H "$AUTH" -H 'Content-Type: application/json' \
+     -d '{"sources": ["drafts", "notes.md"], "dest_folder_id": 43,
+          "dest_dir": "archive/2026", "on_conflict": "rename"}' \
+     $BASE/folders/42/move
+# → {items: [{source, status, path, is_dir, file_ids, reindexed}]}
+
+# Copy (default on_conflict: rename)
+curl -X POST -H "$AUTH" -H 'Content-Type: application/json' \
+     -d '{"sources": ["templates"], "dest_dir": "", "new_name": "templates-2027"}' \
+     $BASE/folders/42/copy
+
+# Delete several files and directories (missing paths → "not_found", not an error)
+curl -X POST -H "$AUTH" -H 'Content-Type: application/json' \
+     -d '{"paths": ["old.pdf", "scratch"]}' $BASE/folders/42/delete
+
+# Download a directory (or the whole folder: omit dir) as a zip
+curl -H "$AUTH" "$BASE/folders/42/archive?dir=reports" -o reports.zip
+
+# Create an empty subdirectory
+curl -X POST -H "$AUTH" -H 'Content-Type: application/json' \
+     -d '{"path": "reports/2027"}' $BASE/folders/42/mkdir
+```
+
+**Moves keep the index.** File ids, chunks and vectors stay; only the
+location changes, and search reports the new path at once. A file whose
+extension changes is re-parsed (listed in `reindexed`). A move is refused
+with 409 while one of the files is being indexed — retry shortly. A move
+between filesystems (possible when folders sit on different mounts) falls
+back to copy-then-delete: `via_copy: true`, new file ids, all listed in
+`reindexed`; if some files inside a directory could not be copied, the
+original is kept and the item reports `status: "copied"`.
+
+**Copies are indexed from scratch**, like an upload of the same bytes.
+
+| Field | Move | Copy |
+|---|---|---|
+| `sources` | 1–1000 paths in this folder | same; source may be a synced folder |
+| `dest_folder_id` | default: this folder | default: this folder |
+| `dest_dir` | `""` = folder root; created if missing | same |
+| `new_name` | rename the single source | same |
+| `on_conflict` | `fail` (default), `skip`, `rename` | `rename` (default), `skip`, `fail` |
+| Limit | 10,000 files per request (413) | same |
+
+Hidden names (`.x`) and names matching the ignore patterns (e.g. `*.zip`)
+are rejected (400) — they would not be indexed. Zip downloads are capped
+by `VOITTA_ARCHIVE_MAX_BYTES` (413) and limited to two at a time (429).
 
 ## Search
 
@@ -153,6 +237,8 @@ curl -H "$AUTH" $BASE/files/1337/text     # extracted markdown
 curl -H "$AUTH" $BASE/files/1337/raw -o original.pdf
 curl -X DELETE -H "$AUTH" $BASE/folders/42/files/1337
 ```
+
+To work by path instead of id, see [File management](#file-management).
 
 ## Jobs
 

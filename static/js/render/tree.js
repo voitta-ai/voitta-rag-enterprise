@@ -65,13 +65,16 @@ import {
     getSelectedRelDir,
     isExpanded,
     isFileExpanded,
+    isMultiSelected,
     leaveMissingLocation,
     openLocation,
+    rangeMulti,
     removeGhostDir,
     selectArtifact,
     selectNode,
     toggleExpanded,
     toggleFileExpanded,
+    toggleMulti,
 } from "../flows/selection.js";
 import { scheduleFullRender } from "./render-loop.js";
 import {
@@ -427,8 +430,51 @@ function onArtifactClick(e) {
     selectArtifact(folderId, relDir, fileId, type);
 }
 
+// The item a tree row stands for, or null for a folder root / artifact row.
+function rowItem(li) {
+    const folderId = Number(li.dataset.folderId);
+    if (li.dataset.fileId) {
+        const f = files.get().find((x) => x.id === Number(li.dataset.fileId));
+        return f ? { folderId, path: f.rel_path, isDir: false } : null;
+    }
+    if (li._isRoot || !li.dataset.relDir) return null;
+    return { folderId, path: li.dataset.relDir, isDir: true };
+}
+
+// The current single selection as an item (seed for a Cmd/Ctrl-click).
+function currentItem() {
+    const folderId = getSelectedFolderId();
+    if (folderId === null) return null;
+    const fid = getSelectedFileId();
+    if (fid !== null) {
+        const f = files.get().find((x) => x.id === fid);
+        return f ? { folderId, path: f.rel_path, isDir: false } : null;
+    }
+    const rel = getSelectedRelDir();
+    return rel ? { folderId, path: rel, isDir: true } : null;
+}
+
 function onRowClick(e) {
     const li = e.currentTarget;
+    // Cmd/Ctrl-click toggles a row in the multi-selection; Shift-click
+    // selects the range from the last clicked row. Folder roots can't be
+    // part of it (the actions work inside one folder).
+    if (e.metaKey || e.ctrlKey || e.shiftKey) {
+        const item = rowItem(li);
+        if (item) {
+            e.preventDefault();
+            if (e.shiftKey) {
+                const ordered = [...li.parentElement.querySelectorAll(".tree-row.file, .tree-row.dir")]
+                    .filter((row) => Number(row.dataset.folderId) === item.folderId)
+                    .map(rowItem)
+                    .filter(Boolean);
+                rangeMulti(item, ordered);
+            } else {
+                toggleMulti(item, currentItem());
+            }
+            return;
+        }
+    }
     if (li.dataset.fileId) {
         const fileId = Number(li.dataset.fileId);
         // Link-only files (native Google Docs that weren't indexed — they have
@@ -453,9 +499,12 @@ function updateTreeRow(li, { folder, displayName, depth, isOpen, hasChildren, is
     const r = li._refs;
     const kindClass = dirKind ? ` dir-kind-${dirKind}` : "";
     const baseClass = (li._isRoot ? "tree-row folder-root" : "tree-row dir") + kindClass;
+    const isMulti = !li._isRoot && !!li.dataset.relDir
+        && isMultiSelected(folder.id, li.dataset.relDir, true);
     const cls =
         baseClass +
         (isSelected ? " selected" : "") +
+        (isMulti ? " multi-selected" : "") +
         (sharedReadonly ? " shared-readonly" : "");
     setIfChanged(li, "className", cls);
 
@@ -501,6 +550,8 @@ function updateTreeRow(li, { folder, displayName, depth, isOpen, hasChildren, is
         const show = !!canDelete;
         if (li._refs.delBtn.hidden === show) li._refs.delBtn.hidden = !show;
         li._canDelete = show;
+        // Subfolders drag like files (flows/drag-move.js).
+        if (li.draggable !== show) li.draggable = show;
     }
 }
 
@@ -671,7 +722,12 @@ function updateFileRow(li, { file, depth }) {
     const pad = depth > 0 ? `${depth * 14}px` : "";
     if (r.nameCell.style.paddingLeft !== pad) r.nameCell.style.paddingLeft = pad;
     const isSelected = file.id === getSelectedFileId() && getSelectedArtifact() === null;
-    setIfChanged(li, "className", `tree-row file${isSelected ? " selected" : ""}`);
+    const isMulti = isMultiSelected(file.folder_id, file.rel_path, false);
+    setIfChanged(
+        li,
+        "className",
+        `tree-row file${isSelected ? " selected" : ""}${isMulti ? " multi-selected" : ""}`,
+    );
 
     const expandable = _isExpandable(file);
     const fileOpen = expandable && isFileExpanded(file.id);
@@ -707,6 +763,9 @@ function updateFileRow(li, { file, depth }) {
     // Delete button — only for owned regular folders.
     const canDel = !!(li._canDelete);
     if (r.delBtn.hidden === canDel) r.delBtn.hidden = !canDel;
+    // Drag-to-move (flows/drag-move.js) — same condition as delete:
+    // writable regular folder.
+    if (li.draggable !== canDel) li.draggable = canDel;
 }
 
 // Super-admin: view as a shared folder's owner, then re-sync from that

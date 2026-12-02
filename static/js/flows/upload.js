@@ -18,8 +18,9 @@
 // read the error).
 
 import { api } from "../api.js";
+import { chooseOption } from "../modals/choose.js";
 import { getSelectedFolderId, getSelectedRelDir } from "./selection.js";
-import { folders } from "../store.js";
+import { files, folders } from "../store.js";
 
 const $ = (sel) => document.querySelector(sel);
 
@@ -136,8 +137,38 @@ async function collectFromDataTransfer(dt, selectedRelDir) {
 // Core upload runner
 // ---------------------------------------------------------------------------
 
+// Ask once per batch what to do when names already exist in the folder.
+// Returns the on_conflict value for the server, or null to cancel. The check
+// uses the files store (what the tree shows), so it is a hint for the user;
+// the server enforces the chosen policy atomically either way.
+async function resolveUploadConflicts(entries) {
+    const folderId = getSelectedFolderId();
+    const existing = new Set(
+        files.get()
+            .filter((f) => f.folder_id === folderId && f.state !== "deleted")
+            .map((f) => f.rel_path),
+    );
+    const clashes = entries.filter(({ file, relDir }) =>
+        existing.has(relDir ? `${relDir}/${file.name}` : file.name),
+    );
+    if (!clashes.length) return "replace";
+    const names = clashes.slice(0, 5).map(({ file }) => file.name).join(", ");
+    const more = clashes.length > 5 ? ` and ${clashes.length - 5} more` : "";
+    return chooseOption({
+        title: "Files already exist",
+        body: `${clashes.length} of ${entries.length} file(s) already exist here: ${names}${more}.`,
+        options: [
+            { label: "Replace", value: "replace", primary: true },
+            { label: "Keep both", value: "rename" },
+            { label: "Skip", value: "skip" },
+        ],
+    });
+}
+
 async function runUpload(entries) {
     if (!entries.length || !uploadTargetFolder()) return;
+    const onConflict = await resolveUploadConflicts(entries);
+    if (!onConflict) return;
 
     const wrap = $("#upload-progress");
     const pill = $("#upload-pill");
@@ -198,6 +229,7 @@ async function runUpload(entries) {
             getSelectedRelDir(),           // fallback for plain File entries
             {
                 concurrency: 3,
+                onConflict,
                 onFileProgress: (idx, _file, p) => {
                     rows[idx].loaded = p.loaded;
                     rows[idx].li.classList.add("active");
@@ -205,12 +237,16 @@ async function runUpload(entries) {
                     rows[idx].pct.textContent = `${Math.round(p.fraction * 100)}%`;
                     refreshAggregate();
                 },
-                onFileDone: (idx, file) => {
+                onFileDone: (idx, file, resp) => {
                     rows[idx].loaded = file.size || rows[idx].loaded;
                     rows[idx].li.classList.remove("active");
                     rows[idx].li.classList.add("done");
-                    rows[idx].glyph.textContent = "✓";
-                    rows[idx].pct.textContent = "";
+                    const outcome = resp?.files?.[0]?.outcome;
+                    rows[idx].glyph.textContent = outcome === "skipped" ? "–" : "✓";
+                    rows[idx].pct.textContent =
+                        outcome === "skipped" ? "skipped"
+                        : outcome === "renamed" ? `→ ${resp.files[0].rel_path.split("/").pop()}`
+                        : "";
                     refreshAggregate();
                 },
                 onFileError: (idx, _file, err) => {

@@ -126,15 +126,33 @@ def _run_extract_inner(file_id: int) -> None:
         )
         return  # ``delete_file`` cleans up
 
-    with _stage("resolve_path"):
-        abs_path = _resolve_path(file_id)
-    if abs_path is None:
-        logger.info("extract abort: file or folder gone")
-        return  # file or folder gone; ``delete_file`` cleans up
+    # Resolve the path; if it is missing on disk, the file was either
+    # deleted or MOVED (a move renames on disk, then commits the new
+    # rel_path). Mark it deleted only while the row still points at the
+    # path we checked — the conditional UPDATE waits out an in-flight move's
+    # commit and then matches nothing — and in that case retry once with the
+    # row's new path.
+    abs_path = None
+    for _attempt in range(2):
+        with _stage("resolve_path"):
+            resolved = _resolve_path_and_rel(file_id)
+        if resolved is None:
+            logger.info("extract abort: file or folder gone")
+            return  # file or folder gone; ``delete_file`` cleans up
+        abs_path, rel = resolved
+        if abs_path.exists() and abs_path.is_file():
+            break
+        from ..file_ops.registry import mark_deleted_if_id_at
 
-    if not abs_path.exists() or not abs_path.is_file():
-        logger.info("extract abort: path missing on disk path=%s", abs_path)
-        _mark_state(file_id, state="deleted")
+        with session_scope() as s:
+            gone = mark_deleted_if_id_at(s, file_id=file_id, rel=rel)
+        if gone:
+            logger.info("extract abort: path missing on disk path=%s", abs_path)
+            publish_file_upserted(file_id)
+            return
+        logger.info("extract: %s moved while queued — retrying at its new path", rel)
+    else:
+        logger.info("extract abort: path still missing after a move")
         return
 
     # Native Google Workspace docs (.gdoc/.gsheet/.gslides) carry no usable
@@ -446,6 +464,11 @@ def _extract_resolved(file_id: int, abs_path: Path) -> None:
 
 
 def _resolve_path(file_id: int) -> Path | None:
+    resolved = _resolve_path_and_rel(file_id)
+    return resolved[0] if resolved else None
+
+
+def _resolve_path_and_rel(file_id: int) -> tuple[Path, str] | None:
     with session_scope() as s:
         file = s.get(File, file_id)
         if file is None:
@@ -453,7 +476,7 @@ def _resolve_path(file_id: int) -> Path | None:
         folder = s.get(Folder, file.folder_id)
         if folder is None:
             return None
-        return Path(folder.path) / file.rel_path
+        return Path(folder.path) / file.rel_path, file.rel_path
 
 
 def _short_circuit_unchanged(file_id: int, new_sha: str, mtime_ns: int) -> bool:

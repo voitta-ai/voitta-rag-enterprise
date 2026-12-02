@@ -11,7 +11,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -33,6 +33,7 @@ from ...services.acl import (
     user_can_see_folder,
     visible_folder_ids,
 )
+from ...services.file_ops import FileOpError
 from ...services.in_place import indexes_in_place
 from ...services.scanner import scan_folder
 from ...services.watcher import unwatch_folder_in_default, watch_folder_in_default
@@ -299,6 +300,26 @@ def bulk_share_counts(
     return out
 
 
+
+def _with_folder_lock(fn):
+    """Run a folder-level handler under the per-folder file-ops lock, so a
+    folder rename/delete can't interleave with a move, copy or delete
+    inside it. Answers 409 if the folder stays busy."""
+    import functools
+
+    from ...services.file_ops.locks import folder_locks
+
+    @functools.wraps(fn)
+    def wrapper(folder_id: int, *args, **kwargs):
+        try:
+            with folder_locks(folder_id):
+                return fn(folder_id, *args, **kwargs)
+        except FileOpError as e:
+            raise HTTPException(e.status, e.detail) from e
+
+    return wrapper
+
+
 def _require_owner(
     db: Session, folder_id: int, user: CurrentUser
 ) -> Folder:
@@ -515,6 +536,10 @@ def active_folder_ids(
 class UploadOut(BaseModel):
     rel_path: str
     size_bytes: int
+    # Added for the file-management API; older clients ignore them.
+    outcome: str = "created"  # created | replaced | renamed | skipped
+    file_id: int | None = None
+    state: str | None = None
 
 
 class UploadBatchOut(BaseModel):
@@ -550,20 +575,33 @@ async def upload_file(
     request: Request,
     rel_path: str | None = None,
     rel_dir: str | None = None,
+    on_conflict: str = Query(
+        "replace",
+        description="When a file with the same name exists: replace | skip | rename | fail.",
+    ),
     db: Session = Depends(db_session),
     user: CurrentUser = Depends(current_user),
 ) -> UploadBatchOut:
     """Upload files into a folder, streaming each one to disk as it arrives.
 
     Bytes flow ``request.stream() → multipart parser → target_dir/.<name>.tmp``,
-    then an atomic ``os.replace`` flips each finished file into place. The
+    then the finished file is put in place according to ``on_conflict``:
+    ``replace`` (default) overwrites atomically; ``skip`` keeps the existing
+    file; ``rename`` stores ``name (2).ext``; ``fail`` answers 409 (files
+    already placed by the same request stay, listed in the error). The
     handler never buffers a whole file in memory or in ``/tmp``: peak RSS
     is one chunk (~64 KiB) regardless of upload size.
 
-    Files commit one-by-one as their multipart part terminates, so the
-    watcher can fire ``file.upserted`` and the SPA can show the file
-    while later files in the same POST are still uploading.
+    Each file is registered as it lands, so the response carries its
+    ``file_id`` and indexing ``state``.
     """
+    from ...services.file_ops.place import POLICIES as UPLOAD_POLICIES
+
+    if on_conflict not in UPLOAD_POLICIES:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            f"on_conflict must be one of {', '.join(UPLOAD_POLICIES)}",
+        )
     folder = _require_writer(db, folder_id, user)
     _require_regular(folder, db.get(FolderSyncSource, folder_id), "upload into")
     folder_root = Path(folder.path).resolve()
@@ -578,13 +616,13 @@ async def upload_file(
     rel_base = _safe_rel_path(rel_dir) if rel_dir else Path()
     uploaded = await _stream_multipart_to_folder(
         request=request,
+        folder_id=folder_id,
         folder_root=folder_root,
         rel_base=rel_base,
         rel_path_override=rel_path,
+        on_conflict=on_conflict,
     )
     if uploaded:
-        # The watcher registers these files, not this handler — logging the
-        # batch makes "uploaded but never registered" visible in the log.
         logger.info(
             "upload: folder %d, %d file(s), %d bytes, rel_dir=%r",
             folder_id,
@@ -593,8 +631,8 @@ async def upload_file(
             rel_dir,
         )
         # New paths may introduce subdirectories — refresh the folder cards.
-        # The watcher hasn't inserted the File rows yet, but the rebuild job
-        # runs behind the extract queue and no-ops if nothing changed.
+        # The rebuild job runs behind the extract queue and no-ops if
+        # nothing changed.
         folder_cards.enqueue_rebuild(db, folder_id)
         db.commit()
     return UploadBatchOut(
@@ -604,12 +642,35 @@ async def upload_file(
     )
 
 
+def _register_upload(folder_id: int, folder_root: Path, item: UploadOut) -> None:
+    """Create the row for a placed upload; fill ``file_id`` / ``state``.
+
+    Marks the path as expected first, so the watcher's echo of this write
+    is skipped instead of re-hashing the file.
+    """
+    from ...services.file_ops import expected
+    from ...services.file_ops.registry import register_path
+
+    abs_path = folder_root / item.rel_path
+    try:
+        st = abs_path.stat()
+    except OSError:
+        return
+    expected.expect(folder_id, item.rel_path, st.st_size, st.st_mtime_ns)
+    reg = register_path(folder_id, item.rel_path, abs_path)
+    if reg is not None:
+        item.file_id = reg.file_id
+        item.state = reg.state
+
+
 async def _stream_multipart_to_folder(
     *,
     request: Request,
+    folder_id: int,
     folder_root: Path,
     rel_base: Path,
     rel_path_override: str | None,
+    on_conflict: str = "replace",
 ) -> list[UploadOut]:
     """Drive python-multipart's streaming parser against ``request.stream()``.
 
@@ -737,18 +798,27 @@ async def _stream_multipart_to_folder(
     def on_part_end() -> None:
         if not state["is_file_part"]:
             return
+        from ...services.file_ops.place import place
+
         out = state["out"]
         out.flush()
         out.close()
-        os.replace(state["tmp_path"], state["target_path"])
-        uploaded.append(
-            UploadOut(
-                rel_path=state["target_rel"],
-                size_bytes=state["bytes_written"],
-            )
-        )
+        tmp_path = state["tmp_path"]
         state["out"] = None
         state["tmp_path"] = None
+        # ``place`` consumes the temp file in every outcome, and raises
+        # FileOpError(409) for on_conflict=fail — caught by the stream loop.
+        final, outcome = place(Path(tmp_path), state["target_path"], on_conflict)
+        rel_out = (
+            final.relative_to(folder_root).as_posix() if final is not None else state["target_rel"]
+        )
+        uploaded.append(
+            UploadOut(
+                rel_path=rel_out,
+                size_bytes=state["bytes_written"],
+                outcome=outcome,
+            )
+        )
         # The second-file guard below uses ``is_file_part`` to detect a
         # part that's mid-flight — once we've committed this one, clear
         # the flag so trailing boundary bytes don't look like a new part.
@@ -791,9 +861,23 @@ async def _stream_multipart_to_folder(
         parser.finalize()
     except HTTPException:
         _close_partial_part()
+        await _register_uploads(folder_id, folder_root, uploaded)
         raise
+    except FileOpError as e:
+        # on_conflict=fail hit an existing name. Files placed before it
+        # stay (they are complete and valid) and are listed for the caller.
+        _close_partial_part()
+        await _register_uploads(folder_id, folder_root, uploaded)
+        raise HTTPException(
+            e.status,
+            {
+                "message": e.detail,
+                "committed": [u.model_dump() for u in uploaded if u.outcome != "skipped"],
+            },
+        ) from e
     except Exception as e:
         _close_partial_part()
+        await _register_uploads(folder_id, folder_root, uploaded)
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST, f"upload failed: {e}"
         ) from e
@@ -801,7 +885,28 @@ async def _stream_multipart_to_folder(
     # Sidecar lingering past the loop means the client cut us off
     # mid-part. Unlink so we don't leave dotfiles around.
     _close_partial_part()
+    await _register_uploads(folder_id, folder_root, uploaded)
     return uploaded
+
+
+async def _register_uploads(folder_id: int, folder_root: Path, items: list[UploadOut]) -> None:
+    """Register placed files off the event loop (SQLite may wait on a busy
+    writer; that must not stall every other request)."""
+    import asyncio
+
+    placed = [i for i in items if i.outcome != "skipped"]
+    if not placed:
+        return
+
+    def _run() -> None:
+        for item in placed:
+            try:
+                _register_upload(folder_id, folder_root, item)
+            except Exception:
+                # The watcher still registers it; the response just lacks the id.
+                logger.exception("upload: registering %s failed", item.rel_path)
+
+    await asyncio.to_thread(_run)
 
 
 class MkdirIn(BaseModel):
@@ -1163,6 +1268,7 @@ class RenameIn(BaseModel):
 
 
 @router.patch("/{folder_id}/rename", response_model=FolderOut)
+@_with_folder_lock
 def rename_folder(
     folder_id: int,
     body: RenameIn,
@@ -1370,6 +1476,7 @@ class ReindexOut(BaseModel):
 
 
 @router.post("/{folder_id}/reindex", response_model=ReindexOut)
+@_with_folder_lock  # its file_ids/subtree must not shift under a running move
 def reindex_folder(
     folder_id: int,
     body: ReindexIn,
@@ -1532,6 +1639,7 @@ def reindex_folder(
 
 
 @router.delete("/{folder_id}", status_code=status.HTTP_204_NO_CONTENT)
+@_with_folder_lock
 def delete_folder(
     folder_id: int,
     db: Session = Depends(db_session),
@@ -1621,7 +1729,19 @@ def delete_folder(
 
 
 def _require_regular(folder: Folder, source: FolderSyncSource | None, action: str) -> None:
-    """Raise 409 if the folder has a sync source (files managed externally)."""
+    """Raise 409 unless the folder's content is ours to write.
+
+    Synced folders mirror a remote; in-place folders (Drive mount, linked
+    directory) ARE someone's real tree, which Voitta must never modify.
+    In-place folders also have a sync-source row today, but the explicit
+    check keeps that guarantee independent of how they are stored.
+    """
+    if indexes_in_place(folder):
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            f"Cannot {action} an in-place folder — it indexes a directory "
+            "Voitta does not own (Google Drive mount or linked folder).",
+        )
     if source is not None:
         raise HTTPException(
             status.HTTP_409_CONFLICT,
@@ -1646,23 +1766,15 @@ def delete_file(
     if file is None or file.folder_id != folder_id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "File not found")
 
-    # Delete from disk (best-effort; DB cleanup happens regardless).
-    folder_path = Path(folder.path)
-    abs_path = folder_path / file.rel_path
-    with contextlib.suppress(OSError):
-        abs_path.unlink(missing_ok=True)
-    # Also remove any .voitta.meta sidecar.
-    with contextlib.suppress(OSError):
-        sidecar = abs_path.parent / (abs_path.name + ".voitta.meta")
-        sidecar.unlink(missing_ok=True)
+    # Disk (+ .voitta.meta sidecar), then the row is marked deleted and a
+    # delete_file job wipes its data; a card rebuild follows it (FIFO).
+    from ...services.file_ops import FileOpError
+    from ...services.file_ops.delete import delete_file_row
 
-    # Enqueue the wipe + row deletion via the normal worker path, then a
-    # card refresh behind it (FIFO) so a now-empty subdir sheds its card.
-    # Explicit commit: db_session does NOT auto-commit on success, so
-    # without it the enqueued rows would be discarded at session close.
-    job_queue.enqueue(db, "delete_file", {"file_id": file_id})
-    folder_cards.enqueue_rebuild(db, folder_id)
-    db.commit()
+    try:
+        delete_file_row(folder, file)
+    except FileOpError as e:
+        raise HTTPException(e.status, e.detail) from e
 
 
 @router.delete("/{folder_id}/dirs", status_code=status.HTTP_204_NO_CONTENT)
@@ -1677,52 +1789,20 @@ def delete_subdir(
     source = db.get(FolderSyncSource, folder_id)
     _require_regular(folder, source, "delete directories from")
 
-    if not rel or rel in (".", "/"):
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Cannot delete the root directory.")
+    # Shared with the bulk delete route. Its path filter escapes LIKE
+    # wildcards: the old unescaped ``a_b/%`` also matched ``aXb/…`` and
+    # wiped the index of files that were still on disk.
+    from ...services.file_ops import FileOpError
+    from ...services.file_ops.delete import delete_paths
 
-    # Path-safety: must resolve inside the folder root.
-    folder_path = Path(folder.path).resolve()
-    parts = [p for p in rel.replace("\\", "/").split("/") if p and p != "."]
-    if any(p == ".." for p in parts):
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Path traversal not allowed.")
-    target = folder_path.joinpath(*parts).resolve()
     try:
-        target.relative_to(folder_path)
-    except ValueError:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Path escapes folder root.")
-
-    if target == folder_path:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Cannot delete the root directory.")
-
-    # Remove from disk.
-    if target.exists():
-        shutil.rmtree(target, ignore_errors=True)
-
-    # Mark all File rows under this subdir as deleted and enqueue wipes.
-    prefix = rel.rstrip("/") + "/"
-    files = db.execute(
-        select(File).where(
-            File.folder_id == folder_id,
-            File.rel_path.like(f"{prefix}%"),
-        )
-    ).scalars().all()
-    for f in files:
-        job_queue.enqueue(db, "delete_file", {"file_id": f.id})
-
-    # Also handle files directly in the dir (no deeper nesting).
-    exact = db.execute(
-        select(File).where(
-            File.folder_id == folder_id,
-            File.rel_path == rel.rstrip("/"),
-        )
-    ).scalars().first()
-    if exact:
-        job_queue.enqueue(db, "delete_file", {"file_id": exact.id})
-
-    # Card refresh behind the delete jobs (FIFO) so the removed subtree's
-    # cards drop. Explicit commit — db_session does not auto-commit.
-    folder_cards.enqueue_rebuild(db, folder_id)
-    db.commit()
+        delete_paths(folder, [rel])
+    except FileOpError as e:
+        if e.status == status.HTTP_400_BAD_REQUEST and "folder root" in e.detail:
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST, "Cannot delete the root directory."
+            ) from e
+        raise HTTPException(e.status, e.detail) from e
 
 
 @router.get("/{folder_id}/dirs")
@@ -1766,22 +1846,32 @@ def list_folder_dirs(
 @router.get("/{folder_id}/files", response_model=list[FileOut])
 def list_folder_files(
     folder_id: int,
+    response: Response,
+    dir: str | None = Query(None, description="Only files under this directory."),
+    recursive: bool = Query(True, description="With dir: include subdirectories."),
+    state: list[str] | None = Query(None, description="Only files in these states (repeatable)."),
+    limit: int | None = Query(None, description="Page size (1–5000). Omit for all rows."),
+    after: str | None = Query(None, description="Cursor: the last rel_path of the previous page."),
     db: Session = Depends(db_session),
     user: CurrentUser = Depends(current_user),
 ) -> list[FileOut]:
+    """List a folder's files, ordered by path.
+
+    Without parameters this returns every row (the original behaviour).
+    The total number of matching rows is in the ``X-Total-Count`` header;
+    page with ``limit`` and ``after`` (keyset on ``rel_path``).
+    """
+    from ...services.file_ops import FileOpError
+    from ...services.file_ops.listing import list_files
+
     folder = db.get(Folder, folder_id)
     if folder is None or not user_can_see_folder(db, folder_id, user.id):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Folder not found")
-    rows = (
-        db.execute(
-            select(File)
-            .where(
-                File.folder_id == folder_id,
-                ~File.rel_path.like("%.voitta.meta"),
-            )
-            .order_by(File.rel_path)
+    try:
+        rows, total = list_files(
+            db, folder_id, dir=dir, recursive=recursive, states=state, limit=limit, after=after
         )
-        .scalars()
-        .all()
-    )
+    except FileOpError as e:
+        raise HTTPException(e.status, e.detail) from e
+    response.headers["X-Total-Count"] = str(total)
     return [_to_file_out(f) for f in rows]

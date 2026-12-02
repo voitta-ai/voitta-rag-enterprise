@@ -17,6 +17,7 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import text
 
 
 @pytest.fixture
@@ -55,18 +56,23 @@ def test_physical_rename_moves_dir_and_preserves_files(root_env: Path) -> None:
 
     with _client(root_env) as c:
         fid = c.post("/api/folders", json={"name": "old-name"}).json()["id"]
-        c.post(
+        up = c.post(
             f"/api/folders/{fid}/upload",
             files={"file": ("doc.txt", b"hello", "text/plain")},
         )
-        # Stand in for the scanner/watcher (not reliably running under the
-        # TestClient): create the File row by hand so we can prove it
-        # survives the rename byte-for-byte.
+        # Upload registers the File row itself (it used to be left to the
+        # watcher); prove that row survives the rename byte-for-byte.
+        file_id = up.json()["files"][0]["file_id"]
+        assert file_id is not None
         with session_scope() as s:
-            row = File(folder_id=fid, rel_path="doc.txt", state="indexed")
-            s.add(row)
-            s.flush()
-            file_id, rel_before = row.id, row.rel_path
+            rel_before = s.get(File, file_id).rel_path
+        # No workers run under the TestClient: finish the upload's queued
+        # jobs by hand, or the rename (rightly) refuses with 409.
+        from voitta_rag_enterprise.services import folder_active
+
+        with session_scope() as s:
+            s.execute(text("UPDATE jobs SET state='done' WHERE state IN ('queued','running')"))
+        folder_active.init_from_db()
 
         r = c.patch(f"/api/folders/{fid}/rename", json={"name": "new-name"})
         assert r.status_code == 200, r.text

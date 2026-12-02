@@ -107,6 +107,64 @@ export function removeGhostDir(folderId, relDir) {
 export function selectNode(folderId, relDir, fileId = null) {
     setSelection(folderId, relDir, fileId);
     _selectedArtifact = null;
+    clearMulti();
+    scheduleFullRender();
+}
+
+// ---------------------------------------------------------------------------
+// Multi-selection — Cmd/Ctrl-click toggles, Shift-click selects a range
+// ---------------------------------------------------------------------------
+//
+// Items are files or subdirectories of ONE folder: ``{folderId, path,
+// isDir}`` with ``path`` relative to the folder root. File-management
+// actions (move, copy, delete, download) act on this set when it is not
+// empty, else on the single selection above. A plain click clears it.
+
+const _multi = new Map(); // key -> {folderId, path, isDir}
+let _anchorKey = null; // last item clicked, for Shift-click ranges
+
+export function itemKey(folderId, path, isDir) {
+    return `${folderId}:${isDir ? "d" : "f"}:${path}`;
+}
+
+export function getMultiSelection() {
+    return [..._multi.values()];
+}
+
+export function isMultiSelected(folderId, path, isDir) {
+    return _multi.has(itemKey(folderId, path, isDir));
+}
+
+export function clearMulti() {
+    _multi.clear();
+    _anchorKey = null;
+}
+
+// Cmd/Ctrl-click. Starting a multi-selection pulls ``seed`` (the current
+// single selection as an item, resolved by the caller) into the set when
+// it is in the same folder, like a file manager does.
+export function toggleMulti(item, seed = null) {
+    if (_multi.size && [..._multi.values()][0].folderId !== item.folderId) _multi.clear();
+    if (!_multi.size && seed && seed.folderId === item.folderId) {
+        _multi.set(itemKey(seed.folderId, seed.path, seed.isDir), seed);
+    }
+    const key = itemKey(item.folderId, item.path, item.isDir);
+    if (_multi.has(key)) _multi.delete(key);
+    else _multi.set(key, item);
+    _anchorKey = key;
+    scheduleFullRender();
+}
+
+// Shift-click: everything between the anchor and ``item`` in ``ordered``
+// (the visible rows of the folder, top to bottom) joins the set.
+export function rangeMulti(item, ordered) {
+    const key = itemKey(item.folderId, item.path, item.isDir);
+    const keys = ordered.map((it) => itemKey(it.folderId, it.path, it.isDir));
+    const a = keys.indexOf(_anchorKey ?? key);
+    const b = keys.indexOf(key);
+    if (a < 0 || b < 0) return toggleMulti(item);
+    _multi.clear();
+    for (let i = Math.min(a, b); i <= Math.max(a, b); i++) _multi.set(keys[i], ordered[i]);
     scheduleFullRender();
 }
 

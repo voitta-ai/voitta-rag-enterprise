@@ -48,7 +48,7 @@ logger = logging.getLogger(__name__)
 # don't gate folder renames (``_folder_has_active_job``): a card rebuild
 # reads only folder_id + rel_paths, never the absolute path, so a physical
 # rename can't orphan it — and it typically no-ops in milliseconds.
-UNTRACKED_KINDS = frozenset({"rebuild_folder_cards"})
+UNTRACKED_KINDS = frozenset({"rebuild_folder_cards", "relocate_vectors"})
 
 # folder_id -> number of currently-queued-or-running jobs targeting it.
 # Modified under ``_lock``; readers use ``get_active_ids`` / ``is_active``
@@ -144,6 +144,25 @@ def get_active_ids() -> list[int]:
     trip rather than waiting for incremental events."""
     with _lock:
         return sorted(_counts.keys())
+
+
+def resync() -> None:
+    """Rebuild the counts from the DB and publish every folder that flipped.
+
+    Counts are attributed to a folder at enqueue time, through the job's
+    ``file_id``. Moving files to another folder re-homes their queued jobs,
+    so the incremental counts would then decrement the wrong folder — the
+    old one would show "indexing" forever. The move calls this afterwards.
+    """
+    with _lock:
+        before = {fid for fid, n in _counts.items() if n > 0}
+    init_from_db()
+    with _lock:
+        after = {fid for fid, n in _counts.items() if n > 0}
+    for fid in sorted(before - after):
+        _publish(fid, False)
+    for fid in sorted(after - before):
+        _publish(fid, True)
 
 
 def init_from_db() -> None:
