@@ -266,3 +266,87 @@ def test_parser_extensions_include_stp(tmp_path: Path) -> None:
     assert p.can_parse(Path("/tmp/x.step"))
     assert p.can_parse(Path("/tmp/x.stp"))
     assert not p.can_parse(Path("/tmp/x.gltf"))
+
+
+def _write_assembly_step(path: Path) -> None:
+    """A named two-part assembly ("Bracket" + "Screw" under "Fixture"),
+    written through XCAF so the parser walks GetFreeShapes AND
+    GetComponents — the label-sequence API cadquery-ocp 8 renamed."""
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder
+    from OCP.gp import gp_Trsf, gp_Vec
+    from OCP.IFSelect import IFSelect_ReturnStatus
+    from OCP.STEPCAFControl import STEPCAFControl_Writer
+    from OCP.STEPControl import STEPControl_AsIs
+    from OCP.TCollection import TCollection_ExtendedString
+    from OCP.TDataStd import TDataStd_Name
+    from OCP.TDocStd import TDocStd_Document
+    from OCP.TopLoc import TopLoc_Location
+    from OCP.XCAFDoc import XCAFDoc_DocumentTool
+
+    doc = TDocStd_Document(TCollection_ExtendedString("XmlXCAF"))
+    tool = XCAFDoc_DocumentTool.ShapeTool_s(doc.Main())
+    asm = tool.NewShape()
+    TDataStd_Name.Set_s(asm, TCollection_ExtendedString("Fixture"))
+    for name, shape, dx in (
+        ("Bracket", BRepPrimAPI_MakeBox(20.0, 10.0, 5.0).Shape(), 0.0),
+        ("Screw", BRepPrimAPI_MakeCylinder(2.0, 12.0).Shape(), 30.0),
+    ):
+        part = tool.AddShape(shape, False)
+        TDataStd_Name.Set_s(part, TCollection_ExtendedString(name))
+        trsf = gp_Trsf()
+        trsf.SetTranslation(gp_Vec(dx, 0.0, 0.0))
+        comp = tool.AddComponent(asm, part, TopLoc_Location(trsf))
+        TDataStd_Name.Set_s(comp, TCollection_ExtendedString(name))
+    tool.UpdateAssemblies()
+    writer = STEPCAFControl_Writer()
+    assert writer.Transfer(doc, STEPControl_AsIs)
+    status = writer.Write(str(path))
+    assert status == IFSelect_ReturnStatus.IFSelect_RetDone, f"write status {status}"
+
+
+def test_parser_walks_assembly_components(tmp_path: Path) -> None:
+    """End-to-end on an assembly: both named parts must surface. Before
+    the cadquery-ocp 8 fix this raised ImportError(TDF_LabelSequence)."""
+    step_path = tmp_path / "fixture.step"
+    _write_assembly_step(step_path)
+    r = CadStepParser().parse(step_path)
+    assert r.success, r.error
+    assert "Bracket" in r.content and "Screw" in r.content, r.content[:600]
+    assert r.on_demand_assets, "expected renderable components"
+
+
+def test_new_label_sequence_works_on_installed_ocp() -> None:
+    from voitta_rag_enterprise.services.parsers.cad_step_parser import _new_label_sequence
+
+    seq = _new_label_sequence()
+    assert seq.Length() == 0
+    assert hasattr(seq, "Value") and hasattr(seq, "Append")
+
+
+def test_step_render_and_glb_on_installed_ocp(tmp_path: Path) -> None:
+    """The real preview + 3D-export paths on a STEP assembly.
+
+    Guards the cadquery-ocp 8 break where ``TopoDS.Face_s`` vanished (the
+    static downcast is ``TopoDS.Face`` on both 7.x and 8.x): previews and
+    GLB downloads failed while parsing still worked.
+    """
+    pytest.importorskip("vtk")
+    from voitta_rag_enterprise.services import cad_mesh, cad_render
+
+    step_path = tmp_path / "fixture.step"
+    _write_assembly_step(step_path)
+    r = CadStepParser().parse(step_path)
+    assert r.success, r.error
+    entries = r.on_demand_assets[0].params_schema.get("x-entry-paths") or []
+
+    import time
+
+    png = cad_render._render_subshape(
+        step_path=str(step_path), entry_paths=entries, projection="iso",
+        size=160, deadline=time.perf_counter() + 120,
+    )
+    assert png[:4] == bytes([0x89]) + b"PNG" and len(png) > 500
+
+    parts = cad_mesh._compose_step_iges_all(str(step_path), ".step", step_path.name)
+    glb = cad_mesh._arrays_to_glb(cad_mesh._tessellate_parts(parts, linear_deflection=0.5))
+    assert glb[:4] == b"glTF"

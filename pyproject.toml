@@ -1,6 +1,6 @@
 [project]
 name = "voitta-rag-enterprise"
-version = "0.1.4"
+version = "0.1.5"
 description = "Voitta RAG Enterprise — filesystem-driven RAG with first-class image support."
 readme = "README.md"
 license = "AGPL-3.0-or-later"
@@ -73,7 +73,10 @@ dependencies = [
     # ``vtk`` does the headless rasterization. PyPI Linux wheels
     # bake in software OpenGL, so renders work on any box without
     # apt/GPU/EGL setup. Wheel is ~80 MB.
-    "cadquery-ocp>=7.7",
+    # Tested on 7.9 and 8.0. 8.x renamed some bindings (TDF_LabelSequence →
+    # OCP.collections.Sequence_TDF_Label, TopoDS.Face_s → TopoDS.Face); the
+    # CAD code handles both. Cap below the next major until it's tested.
+    "cadquery-ocp>=7.7,<9",
     "vtk>=9.3",
     # In-app assistant (services/assistant). ``anthropic`` drives the API-key
     # engine; ``claude-agent-sdk`` drives the Claude-subscription engine and

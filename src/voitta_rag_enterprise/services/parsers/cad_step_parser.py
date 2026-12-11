@@ -155,6 +155,22 @@ class Component:
     entry_paths: list[str] = field(default_factory=list)
 
 
+def _new_label_sequence():
+    """An empty sequence of ``TDF_Label`` for XCAF calls (GetFreeShapes,
+    GetComponents, …).
+
+    cadquery-ocp 8 moved OpenCASCADE's NCollection instantiations into
+    ``OCP.collections`` under generic names: ``TDF_LabelSequence`` became
+    ``Sequence_TDF_Label`` (same Length/Value/Append API). 7.x only has
+    the old name. ``pyproject.toml`` admits both majors.
+    """
+    try:
+        from OCP.collections import Sequence_TDF_Label  # cadquery-ocp >= 8
+    except ImportError:
+        from OCP.TDF import TDF_LabelSequence as Sequence_TDF_Label  # 7.x
+    return Sequence_TDF_Label()
+
+
 def _label_name(label) -> str:
     """Return the human-readable name attached to ``label``, or empty
     string if none. Lazy import so the module is loadable without OCP
@@ -244,8 +260,6 @@ def _walk_tree(shape_tool, label, depth: int = 0) -> list:
     The referred shape is only useful as the geometry handle, which
     we record (via entry path) for the render path.
     """
-    from OCP.TDF import TDF_LabelSequence
-
     out: list = []
     name = _label_name(label)
     if name and not name.startswith("Origin"):
@@ -255,7 +269,7 @@ def _walk_tree(shape_tool, label, depth: int = 0) -> list:
         return out
 
     if shape_tool.IsAssembly_s(label):
-        comps = TDF_LabelSequence()
+        comps = _new_label_sequence()
         if shape_tool.GetComponents_s(label, comps, False):
             for i in range(1, comps.Length() + 1):
                 out.extend(_walk_tree(shape_tool, comps.Value(i), depth + 1))
@@ -481,11 +495,10 @@ class CadStepParser(BaseParser):
         except Exception as e:
             return ParserResult.failure(f"STEP parse failed: {e}")
 
-        from OCP.TDF import TDF_LabelSequence
         from OCP.XCAFDoc import XCAFDoc_DocumentTool
 
         shape_tool = XCAFDoc_DocumentTool.ShapeTool_s(doc.Main())
-        top_labels = TDF_LabelSequence()
+        top_labels = _new_label_sequence()
         shape_tool.GetFreeShapes(top_labels)
         if top_labels.Length() == 0:
             # Fall back to GetShapes — some files don't mark anything as

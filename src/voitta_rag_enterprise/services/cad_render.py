@@ -456,7 +456,7 @@ def _compound_to_polydata(compound):
 
     exp = TopExp_Explorer(compound, TopAbs_FACE)
     while exp.More():
-        face = TopoDS.Face_s(exp.Current())
+        face = TopoDS.Face(exp.Current())  # 7.x+8.x; 8.x dropped Face_s
         loc = TopLoc_Location()
         tri = BRep_Tool.Triangulation_s(face, loc)
         if tri is not None:
