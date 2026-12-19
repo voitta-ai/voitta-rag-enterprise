@@ -100,7 +100,13 @@ flowchart TB
 - Re-indexing is **whole-file** — any change resets `state='pending'` and
   re-runs the full extract → chunk → embed pipeline against the new bytes.
 - **SQLite stores metadata only.** Extracted text and image bytes live in
-  content-addressed `cas/` blobs (refcounted, GC-swept by `cas/gc.py`).
+  content-addressed `cas/` blobs, refcounted. Deleting or reindexing a file
+  only decrefs its blobs; `services/cas_gc.py` sweeps the ones that stay at
+  refcount 0 for `VOITTA_CAS_GC_QUIET_PERIOD_S` (default 1 h), every
+  `VOITTA_CAS_GC_INTERVAL_S` (default 1 h, first run 5 min after boot;
+  `VOITTA_CAS_GC_ENABLED=false` turns it off). It never deletes a blob a
+  `files`/`images` row still names, and re-checks each candidate under the
+  extract lock, so a blob re-used mid-sweep survives.
 - **Two Qdrant collections per embedding profile**: chunks (dense + sparse
   BM25, RRF-fused) and images (searchable by text *or* image). The default
   `gemma2` profile embeds both with EmbeddingGemma-2 into `chunks__gemma2` /

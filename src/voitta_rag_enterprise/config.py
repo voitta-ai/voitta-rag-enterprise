@@ -220,6 +220,13 @@ class Settings(BaseSettings):
     pdf_render_pages: bool = True
     pdf_page_render_long_edge_px: int = 1024
     pdf_page_render_webp_quality: int = 75
+    # CAS garbage collection (services/cas_gc.py). Deleting or reindexing a
+    # file only decrefs its blobs; this periodic sweep frees the disk once a
+    # blob has sat unreferenced for the quiet period. The quiet period is
+    # generous because a delete or reindex often brings the same bytes back.
+    cas_gc_enabled: bool = True
+    cas_gc_interval_s: int = 3600
+    cas_gc_quiet_period_s: int = 3600
     # GPU memory (GB) MinerU should assume it has. MinerU sizes its inference
     # batches from the card's TOTAL memory (24 GB -> batch ratio 8), which
     # OOMs when the GPU is shared with other services. A positive value is

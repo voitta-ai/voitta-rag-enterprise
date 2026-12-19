@@ -463,6 +463,13 @@ def create_app() -> FastAPI:
                     auto_sync_scheduler.run_forever()
                 )
 
+                # CAS garbage collection: frees the text/image blobs that
+                # deleted and reindexed files leave at refcount zero.
+                if settings.cas_gc_enabled:
+                    from .services import cas_gc
+
+                    app.state.cas_gc_task = asyncio.create_task(cas_gc.run_forever())
+
                 # Debounced folder-stats flusher: coalesces the per-file
                 # stats recompute during bulk indexing into one publish per
                 # folder per tick (see services/folder_stats.py). Only runs in
@@ -520,6 +527,10 @@ def create_app() -> FastAPI:
                     # the loop body raised right before cancel).
                     with contextlib.suppress(asyncio.CancelledError, Exception):
                         await app.state.scheduler_task
+                if hasattr(app.state, "cas_gc_task"):
+                    app.state.cas_gc_task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError, Exception):
+                        await app.state.cas_gc_task
                 if hasattr(app.state, "stats_flusher_task"):
                     app.state.stats_flusher_task.cancel()
                     with contextlib.suppress(asyncio.CancelledError, Exception):
