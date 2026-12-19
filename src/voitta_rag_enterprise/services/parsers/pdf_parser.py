@@ -62,6 +62,7 @@ from ...config import get_settings
 from ..gpu_lock import gpu_lock
 from ..indexing_caps import get_caps
 from . import mineru_result
+from ._page_render import render_pages
 from .base import (
     BaseParser,
     ExtractedImage,
@@ -340,60 +341,8 @@ def _parse_bucket(
 
 
 def _render_pages(pdf_path: Path, page_start: int, page_end: int) -> list[RenderedPage]:
-    """Rasterise pages ``page_start..page_end`` (1-indexed, inclusive) to WebP.
-
-    Skips silently if rendering is disabled or PIL/WebP is unavailable.
-
-    The output sits intentionally low-res: the LLM has the per-figure
-    crops + the full markdown already; these renders only carry layout
-    cues, so quality 75 at ~1024px is plenty.
-    """
-    if not get_settings().pdf_render_pages:
-        return []
-    caps = get_caps()
-    long_edge = max(64, int(caps.pdf_page_render_long_edge_px))
-    quality = max(1, min(100, int(caps.pdf_page_render_webp_quality)))
-    try:
-        from PIL import Image as PILImage
-    except ImportError:
-        logger.warning("PIL missing — skipping page renders")
-        return []
-
-    pages: list[RenderedPage] = []
-    doc = fitz.open(pdf_path)
-    try:
-        for page_no in range(page_start, min(page_end, len(doc)) + 1):
-            page = doc.load_page(page_no - 1)
-            rect = page.rect
-            page_long = max(rect.width, rect.height)
-            if page_long <= 0:
-                continue
-            # Pick a render scale that targets ``long_edge`` on the long axis;
-            # PyMuPDF measures pages in PDF points (72 dpi), so dpi = 72*scale.
-            scale = long_edge / page_long
-            matrix = fitz.Matrix(scale, scale)
-            pix = page.get_pixmap(matrix=matrix, alpha=False)
-            try:
-                pil = PILImage.frombytes(
-                    "RGB", (pix.width, pix.height), pix.samples
-                )
-                buf = io.BytesIO()
-                pil.save(buf, format="WEBP", quality=quality, method=6)
-                data = buf.getvalue()
-            finally:
-                pix = None  # type: ignore[assignment]
-            pages.append(
-                RenderedPage(
-                    bytes=data,
-                    mime="image/webp",
-                    page=page_no,
-                    width=pil.width,
-                    height=pil.height,
-                )
-            )
-    finally:
-        doc.close()
-    return pages
+    """Rasterise pages ``page_start..page_end`` (1-indexed, inclusive) to WebP."""
+    return render_pages(pdf_path, page_start, page_end)
 
 
 def _merge_buckets(

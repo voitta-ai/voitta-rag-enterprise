@@ -434,12 +434,14 @@ flowchart LR
     P -->|xlsx · xlsm| XLSX["openpyxl"]
     P -->|xls| XLS["xlrd"]
     P -->|pptx| PPTX["python-pptx"]
+    P -->|epub · azw3| BOOK["stdlib zip + MuPDF"]
     P -->|png·jpg·svg·cad…| OTHER["image / svg / cad / …"]
     PDF --> A1["markdown · figures · page renders · page_layout"]
     DOCX --> A2["markdown · figures (inline + swept)"]
     XLSX --> A3["markdown tables · figures (xl/media)"]
     XLS --> A4["markdown tables only"]
     PPTX --> A5["markdown · figures · page renders"]
+    BOOK --> A6["markdown · figures · page renders"]
 ```
 
 | Format | Text | Embedded images | Page renders | `page_layout.json` |
@@ -449,7 +451,19 @@ flowchart LR
 | xlsx / xlsm | ✓ (tables) | ✓ (harvested from `xl/media/`) | — | — |
 | **xls** (legacy BIFF) | ✓ (tables) | ✗ — **text only** (OLE/Escher; not worth the cost — use .xlsx) | — | — |
 | pptx | ✓ | ✓ | ✓ (slide renders) | — |
+| epub | ✓ | ✓ (anchored at their text offset) | ✓ (MuPDF's layout — not print pagination) | — |
+| **azw3** (Kindle KF8) | ✓ | ✓ | ✓ | — |
 | image / svg / cad | — | ✓ (the file itself / rasterised / rendered) | — | — |
+
+`azw3` is unpacked to an EPUB by the GPL-3.0-only `mobi` package and then
+parsed as one ([parsers/azw3_parser.py](../src/voitta_rag_enterprise/services/parsers/azw3_parser.py)).
+That package is the optional `kindle` extra (`pip install '.[kindle]'`), kept
+out of core so a commercially licensed build can leave it out; without it — and
+for DRM-protected books or the older KF7 `.mobi`/`.azw` — the file is parked as
+`unsupported` with the reason. Book page renders share the PDF switch and caps
+(`VOITTA_PDF_RENDER_PAGES`, page-render long edge / WebP quality) and stop at
+2000 pages per book; a book indexed before page renders existed gets them from a
+reindex scoped with `extensions: [".epub"]`.
 
 Embedded-image extraction for OOXML (docx/xlsx/pptx) harvests rasters straight
 from the package `*/media/` folder ([parsers/_ooxml.py](../src/voitta_rag_enterprise/services/parsers/_ooxml.py)),
@@ -537,7 +551,7 @@ flowchart LR
 | `embed_image` | `{image_id, round}` | inline (within extract) | `run_embed_image` |
 | `delete_file` | `{file_id}` | watcher (on delete), scanner (vanished rows) | `run_delete_file` |
 | `sync` | `{folder_id}` | REST `/folders/{id}/sync`, auto-sync scheduler | `run_sync` |
-| `reindex_folder` | `{folder_id, file_ids}` | REST `/folders/{id}/reindex` (optional `rel_dir` subtree scope + `states` filter — e.g. `["error","unsupported"]` retries only failed/skipped files without re-parsing the healthy corpus; the SPA's Reindex dialog defaults to that scope) | `run_reindex_folder` |
+| `reindex_folder` | `{folder_id, file_ids}` | REST `/folders/{id}/reindex` (optional `rel_dir` subtree scope + `states` filter — e.g. `["error","unsupported"]` retries only failed/skipped files without re-parsing the healthy corpus; the SPA's Reindex dialog defaults to that scope — + `extensions` filter, e.g. `[".epub"]`, to re-parse one format after its parser gains a capability) | `run_reindex_folder` |
 
 > **`gc_cas` is reserved, not wired.** The worker registers a `gc_cas` kind but
 > it's a **no-op** and nothing enqueues it. CAS blobs *are* refcounted

@@ -244,3 +244,53 @@ def test_filename_alt_text_not_leaked_and_no_xml_warning(tmp_path, recwarn):
     assert "cover-front.jpg" not in r.content and "title-page" not in r.content
     assert "Revenue by year" in r.content
     assert not [w for w in recwarn if "XMLParsedAsHTML" in str(w.category)]
+
+
+def test_page_renders_cover_the_book(tmp_path):
+    body = "".join(f"<p>Paragraph {i} of a long chapter.</p>" for i in range(400))
+    p = build(tmp_path, {"c1.xhtml": xhtml(f"<h1>One</h1>{body}")})
+    r = EpubParser().parse(p)
+    assert r.success
+    assert len(r.page_images) > 1
+    assert [pg.page for pg in r.page_images] == list(range(1, len(r.page_images) + 1))
+    first = r.page_images[0]
+    assert first.mime == "image/webp"
+    assert Image.open(io.BytesIO(first.bytes)).format == "WEBP"
+    assert max(first.width, first.height) == 1024
+    assert r.metadata["page_images"] == len(r.page_images)
+
+
+def test_page_renders_capped(tmp_path, monkeypatch):
+    from voitta_rag_enterprise.services.parsers import epub_parser
+
+    monkeypatch.setattr(epub_parser, "MAX_PAGE_RENDERS", 2)
+    body = "".join(f"<p>Paragraph {i} of a long chapter.</p>" for i in range(400))
+    r = EpubParser().parse(build(tmp_path, {"c1.xhtml": xhtml(body)}))
+    assert [pg.page for pg in r.page_images] == [1, 2]
+
+
+def test_page_render_failure_keeps_the_text(tmp_path, monkeypatch):
+    from voitta_rag_enterprise.services.parsers import epub_parser
+
+    def boom(*a, **kw):
+        raise RuntimeError("mupdf cannot lay this out")
+
+    monkeypatch.setattr(epub_parser, "render_pages", boom)
+    r = EpubParser().parse(build(tmp_path, {"c1.xhtml": xhtml("<p>Still readable.</p>")}))
+    assert r.success
+    assert "Still readable." in r.content
+    assert r.page_images == []
+
+
+def test_page_renders_off_when_disabled(tmp_path, monkeypatch):
+    from voitta_rag_enterprise.config import reset_settings_cache
+
+    monkeypatch.setenv("VOITTA_PDF_RENDER_PAGES", "false")
+    reset_settings_cache()
+    try:
+        r = EpubParser().parse(build(tmp_path, {"c1.xhtml": xhtml("<p>Text.</p>")}))
+    finally:
+        monkeypatch.delenv("VOITTA_PDF_RENDER_PAGES")
+        reset_settings_cache()
+    assert r.success
+    assert r.page_images == []

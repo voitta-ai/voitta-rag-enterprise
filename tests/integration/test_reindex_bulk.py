@@ -301,3 +301,63 @@ def test_reindex_states_filter_targets_only_matching_files(
         # And deleted rows can't be targeted through this door.
         r = client.post(f"/api/folders/{fid}/reindex", json={"states": ["deleted"]})
         assert r.status_code == 400
+
+
+def test_reindex_extensions_filter_targets_only_matching_files(
+    env: None, tmp_path: Path
+) -> None:
+    """POST /reindex with extensions=['.epub', 'AZW3'] schedules only files of
+    those types (dot optional, case-insensitive), composes with ``states``,
+    and leaves every other file's state alone."""
+    from voitta_rag_enterprise.main import create_app
+
+    app = create_app()
+    with TestClient(app) as client:
+        fid = _setup_folder(tmp_path, app, client, n_files=5)
+        with session_scope() as s:
+            rows = (
+                s.execute(
+                    select(File).where(File.folder_id == fid).order_by(File.id)
+                ).scalars().all()
+            )
+            rows[0].rel_path = "shelf/Book One.EPUB"
+            rows[1].rel_path = "kindle.azw3"
+            rows[2].rel_path = "broken.epub"
+            rows[2].state = "error"
+            rows[3].rel_path = "notes-about-epub.md"  # extension is .md
+            book_ids = {rows[0].id, rows[1].id, rows[2].id}
+            other_ids = {rows[3].id, rows[4].id}
+            broken_id = rows[2].id
+            s.commit()
+
+        def states() -> dict[int, str]:
+            with session_scope() as s:
+                return {
+                    f.id: f.state
+                    for f in s.execute(
+                        select(File).where(File.folder_id == fid)
+                    ).scalars()
+                }
+
+        # Composes with the state filter: only the failed book.
+        r = client.post(
+            f"/api/folders/{fid}/reindex",
+            json={"extensions": [".epub"], "states": ["error"]},
+        )
+        assert r.status_code == 200, r.text
+        assert r.json()["scheduled"] == 1
+        assert states()[broken_id] == "pending"
+
+        r = client.post(
+            f"/api/folders/{fid}/reindex", json={"extensions": [".epub", "AZW3"]}
+        )
+        assert r.status_code == 200, r.text
+        assert r.json()["scheduled"] == 3
+        now = states()
+        assert all(now[i] == "pending" for i in book_ids)
+        assert all(now[i] == "indexed" for i in other_ids)
+
+        # LIKE wildcards and empty entries are rejected, not interpreted.
+        for bad in (["%"], ["e_ub"], [""], ["."]):
+            r = client.post(f"/api/folders/{fid}/reindex", json={"extensions": bad})
+            assert r.status_code == 400, bad

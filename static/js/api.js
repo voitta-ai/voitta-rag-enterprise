@@ -184,9 +184,10 @@ export const api = {
         `/api/folders/${folderId}/archive${dir ? `?dir=${encodeURIComponent(dir)}` : ""}`,
     // states: null = full reindex; array (e.g. ["error","unsupported"]) =
     // only files currently in those states ("reindex light").
-    reindexFolder: (folderId, relDir = "", states = null) =>
+    // extensions: null = any; array (e.g. [".epub"]) = only those file types.
+    reindexFolder: (folderId, relDir = "", states = null, extensions = null) =>
         req("POST", `/api/folders/${folderId}/reindex`,
-            { rel_dir: relDir || null, states }),
+            { rel_dir: relDir || null, states, extensions }),
     getSync: (folderId) => req("GET", `/api/folders/${folderId}/sync`),
     putSync: (folderId, body) => req("PUT", `/api/folders/${folderId}/sync`, body),
     deleteSync: (folderId) => req("DELETE", `/api/folders/${folderId}/sync`),

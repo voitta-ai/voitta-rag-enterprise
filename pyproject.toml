@@ -1,6 +1,6 @@
 [project]
 name = "voitta-rag-enterprise"
-version = "0.1.5"
+version = "0.1.6"
 description = "Voitta RAG Enterprise — filesystem-driven RAG with first-class image support."
 readme = "README.md"
 license = "AGPL-3.0-or-later"
@@ -103,6 +103,12 @@ dev = [
 # docs / scripts. The ml deps are now in core; this stays empty so the
 # extra still resolves but installs nothing extra.
 ml = []
+# Kindle KF8 (.azw3) books. Kept out of core because the unpacker is
+# GPL-3.0-only: fine under our AGPL release, not shippable in a commercially
+# licensed build. Without it .azw3 files are parked as "unsupported".
+kindle = [
+    "mobi>=0.4.1",
+]
 
 [build-system]
 requires = ["hatchling"]

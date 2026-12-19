@@ -126,7 +126,7 @@ key `cvk_…` plus the user's email.
 Tools for every key:
 
 - **Search & retrieval** — `search`, `search_images`, `get_file`, `get_chunk_range`, `get_chunk_images`, `get_image`, `list_indexed_folders`, `resolve_url`, `get_workbook`.
-- **Page-level views** — `list_page_images`, `get_page_image`, `get_page_layout` (per-page WebP renders and layout blocks for PDFs + cross-file Workspace slide thumbnails).
+- **Page-level views** — `list_page_images`, `get_page_image`, `get_page_layout` (per-page WebP renders for PDFs and e-books, layout blocks for PDFs + cross-file Workspace slide thumbnails).
 - **On-demand assets** — `list_assets`, `request_asset` (mint signed URLs for CAD projections, CAD 3D meshes (`asset_type="cad_mesh"` → `urls["mesh"]` → fetch GLB bytes for three.js / `GLTFLoader`), and other parser-declared derived views; URLs are absolute when `VOITTA_PUBLIC_BASE_URL` is set, otherwise relative paths).
 - **Index status** — `get_index_status`, `get_file_status`, `list_index_problems`, `list_recent_jobs`, `wait_for_indexing`: is a folder still indexing, did a file fail and why, where is it in the queue.
 

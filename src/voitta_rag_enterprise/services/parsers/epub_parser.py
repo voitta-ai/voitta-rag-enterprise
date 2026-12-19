@@ -16,6 +16,10 @@ Image handling:
   * SVG figures are rasterised at 512 px via PyMuPDF (as the SVG parser does);
   * a dangling image reference is skipped, never fatal.
 
+Page previews: MuPDF lays the book out and each page is rasterised to WebP
+(``page_images``, as for PDFs). Those pages are MuPDF's pagination, not the
+print edition's, so chunks carry no page numbers.
+
 DRM-protected books raise ``UnsupportedDocumentError`` (parked as
 ``unsupported`` with a clear reason, like a password-protected PDF).
 """
@@ -37,10 +41,12 @@ from bs4 import BeautifulSoup, Comment, NavigableString, Tag
 from bs4 import XMLParsedAsHTMLWarning
 
 from ._ooxml import MIN_IMG_DIM, image_dimensions
+from ._page_render import render_pages
 from .base import (
     BaseParser,
     ExtractedImage,
     ParserResult,
+    RenderedPage,
     UnsupportedDocumentError,
 )
 
@@ -56,6 +62,9 @@ _SVG_RASTER_WIDTH = 512
 # Guard against a zip bomb / absurd chapter: skip (with a log) anything bigger.
 _MAX_CHAPTER_BYTES = 30 * 1024 * 1024
 _MAX_IMAGE_BYTES = 40 * 1024 * 1024
+# Page renders are a preview, not content: an omnibus that MuPDF lays out
+# into more pages than this keeps its text but loses the tail of the preview.
+MAX_PAGE_RENDERS = 2000
 
 _RASTER_MIME = {
     ".png": "image/png",
@@ -420,6 +429,20 @@ def _load_image(zf: zipfile.ZipFile, path: str) -> ExtractedImage | None:
     return ExtractedImage(bytes=blob, mime=mime, position=0, width=width, height=height)
 
 
+def _page_renders(file_path: Path) -> list[RenderedPage]:
+    """Page previews via MuPDF's own layout of the book — best effort.
+
+    The text and figures above come from our own reading of the zip, so a
+    book MuPDF cannot lay out still indexes; it just has no page preview
+    (the SPA falls back to the extracted text).
+    """
+    try:
+        return render_pages(file_path, max_pages=MAX_PAGE_RENDERS, quiet=True)
+    except Exception as e:  # MuPDF raises a zoo of types
+        logger.info("epub: page renders skipped for %s: %s", file_path.name, e)
+        return []
+
+
 class EpubParser(BaseParser):
     extensions: ClassVar[list[str]] = [".epub"]
 
@@ -503,14 +526,17 @@ class EpubParser(BaseParser):
             )
             images.append(img)
 
+        page_images = _page_renders(file_path)
         return ParserResult(
             content=content,
             images=images,
+            page_images=page_images,
             metadata={
                 "source_format": "epub",
                 "title": title,
                 "author": author,
                 "language": language,
                 "chapters": read,
+                "page_images": len(page_images),
             },
         )

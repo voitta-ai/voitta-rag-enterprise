@@ -1,4 +1,4 @@
-// Preview plugin: multi-page documents (PDF, PPTX, DOCX, etc.).
+// Preview plugin: multi-page documents (PDF, PPTX, DOCX, e-books, etc.).
 //
 // Three display modes, selected by opts.type passed from the sidebar:
 //   (none)    — vertical scroll of page renders (default)
@@ -11,6 +11,7 @@ import { previewMessage, registerPlugin } from "../index.js";
 const PAGE_EXTS = new Set([
     ".pdf", ".pptx", ".ppt", ".docx", ".doc",
     ".odp", ".odt",
+    ".epub", ".azw3",
 ]);
 
 let _abortCtrl = null;

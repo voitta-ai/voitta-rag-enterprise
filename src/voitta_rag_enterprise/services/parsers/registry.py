@@ -29,6 +29,7 @@ class ParserRegistry:
 def build_default_registry() -> ParserRegistry:
     # Local imports keep heavy parser dependencies out of the import path
     # for callers that only want, say, the text parser.
+    from .azw3_parser import Azw3Parser
     from .cad_fcstd_parser import CadFCStdParser
     from .cad_step_parser import CadStepParser
     from .docx_parser import DocxParser
@@ -51,6 +52,7 @@ def build_default_registry() -> ParserRegistry:
     r.register(PdfParser())
     r.register(DocxParser())
     r.register(EpubParser())
+    r.register(Azw3Parser())
     r.register(PptxParser())
     r.register(XlsxParser())
     r.register(SvgParser())

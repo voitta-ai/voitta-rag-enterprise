@@ -6,6 +6,7 @@ import contextlib
 import json
 import logging
 import os
+import re
 import shutil
 import tempfile
 import time
@@ -13,7 +14,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from ...config import get_settings
@@ -1452,6 +1453,11 @@ _REINDEXABLE_STATES = frozenset(
 )
 
 
+# One extension as accepted by the reindex filter, without its leading dot
+# ("epub", "tar.gz"). No LIKE wildcards, so it can be matched unescaped.
+_EXTENSION_RE = re.compile(r"[a-z0-9]+(?:\.[a-z0-9]+)*")
+
+
 class ReindexIn(BaseModel):
     rel_dir: str | None = Field(
         default=None,
@@ -1471,6 +1477,17 @@ class ReindexIn(BaseModel):
         ),
     )
 
+
+    extensions: list[str] | None = Field(
+        default=None,
+        description=(
+            "Optional file-extension filter (e.g. ['.epub', '.azw3']; the "
+            "leading dot is optional, case is ignored): only files with one "
+            "of these extensions are reindexed. Use it after a parser gains "
+            "a capability, to re-parse that format without touching the "
+            "rest of the corpus. None applies no extension filter."
+        ),
+    )
 
 class ReindexOut(BaseModel):
     folder_id: int
@@ -1521,9 +1538,24 @@ def reindex_folder(
                 f"Invalid states: {bad!r} (allowed: {sorted(_REINDEXABLE_STATES)})",
             )
 
+    extensions: list[str] | None = None
+    if body.extensions:
+        norm = {e.strip().lower().lstrip(".") for e in body.extensions}
+        bad_ext = sorted(e for e in norm if not e or not _EXTENSION_RE.fullmatch(e))
+        if bad_ext:
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST, f"Invalid extensions: {bad_ext!r}"
+            )
+        extensions = sorted("." + e for e in norm)
+
     q = select(File.id).where(File.folder_id == folder_id, File.state != "deleted")
     if states is not None:
         q = q.where(File.state.in_(states))
+    if extensions is not None:
+        # ``_`` and ``%`` cannot occur (see _EXTENSION_RE), so no LIKE escaping.
+        q = q.where(
+            or_(*(func.lower(File.rel_path).like("%" + e) for e in extensions))
+        )
     if rel_dir:
         like_prefix = (
             rel_dir.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
@@ -1571,6 +1603,8 @@ def reindex_folder(
     # while a retry-failed job is still queued must not coalesce into the
     # smaller job (it would silently never run).
     scope = "+".join(states) if states is not None else "all"
+    if extensions is not None:
+        scope += ":" + "+".join(extensions)
     job_id = job_queue.enqueue(
         db,
         "reindex_folder",
