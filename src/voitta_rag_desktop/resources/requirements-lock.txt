@@ -474,7 +474,7 @@ pyparsing==3.3.2
     # via
     #   httplib2
     #   matplotlib
-pypdf==6.13.0
+pypdf==7.2.0
     # via docvortex
 pypdfium2==5.14.0
     # via
