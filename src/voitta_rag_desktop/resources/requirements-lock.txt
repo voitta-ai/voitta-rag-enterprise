@@ -304,7 +304,7 @@ mathml2omml==0.0.2
     # via docvortex
 matplotlib==3.10.9
     # via vtk
-mcp==1.27.2
+mcp==1.30.0
     # via
     #   claude-agent-sdk
     #   fastmcp-slim
