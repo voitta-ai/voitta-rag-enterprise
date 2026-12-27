@@ -393,7 +393,7 @@ pandas==3.1.0
     # via gradio
 pathable==0.6.0
     # via jsonschema-path
-pillow==12.2.0
+pillow==13.0.0
     # via
     #   voitta-rag-enterprise (pyproject.toml)
     #   docvortex
