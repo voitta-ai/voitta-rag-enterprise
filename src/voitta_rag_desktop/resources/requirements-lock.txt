@@ -91,7 +91,7 @@ cyclopts==4.16.1
     # via fastmcp-slim
 distro==1.9.0
     # via openai
-dnspython==2.8.0
+dnspython==2.9.2
     # via email-validator
 docstring-parser==0.18.0
     # via
