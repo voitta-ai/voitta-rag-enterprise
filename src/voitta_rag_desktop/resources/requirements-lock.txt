@@ -159,7 +159,7 @@ google-auth-oauthlib==1.4.0
     # via voitta-rag-enterprise (pyproject.toml)
 googleapis-common-protos==1.75.0
     # via google-api-core
-gradio==6.30.0
+gradio==6.32.0
     # via mineru
 gradio-client==2.7.2
     # via
