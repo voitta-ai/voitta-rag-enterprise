@@ -121,7 +121,7 @@ fastmcp==3.4.0
     # via voitta-rag-enterprise (pyproject.toml)
 fastmcp-slim==3.4.0
     # via fastmcp
-filelock==3.29.1
+filelock==4.3.0
     # via
     #   huggingface-hub
     #   mineru
